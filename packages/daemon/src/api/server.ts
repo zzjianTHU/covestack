@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import cors from 'cors';
 import express, { type Request, type Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
+import { isAllowedLocalRequest, isAllowedOrigin, localAccessGuard } from './local-access.js';
 import {
   AnswerQuestionCardSchema,
   ChatRequestSchema,
@@ -177,11 +178,16 @@ export function createDaemonRuntime(options: {
   ).run(startupNow);
 
   const app = express();
-  app.use(cors());
+  app.use(localAccessGuard);
+  app.use(cors({ origin: (origin, callback) => callback(null, isAllowedOrigin(origin)) }));
   app.use(express.json({ limit: '25mb' }));
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    verifyClient: (info: { req: http.IncomingMessage }) => isAllowedLocalRequest(info.req),
+  });
 
   const broadcast = (event: ServerWsEvent) => {
     const raw = JSON.stringify(event);

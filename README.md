@@ -20,6 +20,14 @@ npm start
 
 启动后访问 `http://localhost:4321`（开发模式可运行 `npm run dev` 热更新）。
 
+Daemon 默认只监听 `127.0.0.1`，并且只接受来自本机页面（Web UI、Vite 开发服务器、Tauri 窗口）的请求。确需从其他设备访问时，可设置：
+
+- `COVE_HOST=0.0.0.0`：监听所有网卡；
+- `COVE_ALLOWED_HOSTS`：额外允许的 Host 名（逗号分隔，例如转发飞书回调的隧道域名；`*` 表示不检查）；
+- `COVE_ALLOWED_ORIGINS`：额外允许的浏览器来源（逗号分隔）。
+
+Daemon 可以调起 CLI 并执行命令，请只在可信网络中放开以上限制。
+
 ### 原生桌面应用（Tauri v2）
 
 需先安装 Rust 工具链（`rustup`），随后可执行：

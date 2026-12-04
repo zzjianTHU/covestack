@@ -2,10 +2,13 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
 import { GenericCliAdapter } from '../src/adapters/generic.js';
 import { checkAllEngines } from '../src/adapters/registry.js';
+import { isAllowedHost, isAllowedOrigin } from '../src/api/local-access.js';
 import { createDaemonRuntime, type DaemonRuntime } from '../src/api/server.js';
 import type { DaemonPaths } from '../src/config.js';
 import { createDatabase, mapRoleRow } from '../src/db/database.js';
@@ -2137,6 +2140,78 @@ echo '{"type":"text","text":"done dsh"}'
       const applyJson = (await applyRes.json()) as { ok: boolean; roles: Array<{ id: string }> };
       expect(applyJson.ok).toBe(true);
       expect(applyJson.roles.length).toBe(9);
+    } finally {
+      await runtime.close();
+    }
+  });
+  it('only accepts requests from local hosts and local origins', async () => {
+    expect(isAllowedHost('127.0.0.1:4321')).toBe(true);
+    expect(isAllowedHost('localhost:5173')).toBe(true);
+    expect(isAllowedHost('[::1]:4321')).toBe(true);
+    expect(isAllowedHost('evil.example:4321')).toBe(false);
+    expect(isAllowedHost(undefined)).toBe(false);
+    expect(isAllowedOrigin(undefined)).toBe(true);
+    expect(isAllowedOrigin('http://localhost:5173')).toBe(true);
+    expect(isAllowedOrigin('tauri://localhost')).toBe(true);
+    expect(isAllowedOrigin('https://evil.example')).toBe(false);
+    expect(isAllowedOrigin('http://localhost.evil.example')).toBe(false);
+
+    const tmpRoot = makeTempDir('cove-local-access-');
+    const paths: DaemonPaths = {
+      port: 0,
+      dataDir: tmpRoot,
+      dbPath: path.join(tmpRoot, 'test.db'),
+      worktreeRoot: path.join(tmpRoot, 'worktrees'),
+      snapshotRoot: path.join(tmpRoot, 'snapshots'),
+      mcpConfigRoot: path.join(tmpRoot, 'mcp'),
+      stallThresholdMs: 90_000,
+      heartbeatIntervalMs: 30_000,
+    };
+    const runtime: DaemonRuntime = createDaemonRuntime({
+      paths,
+      defaultRepoPath: tmpRoot,
+      skipInitialHealthCheck: true,
+      seedDemoData: true,
+    });
+    await new Promise<void>((resolve) => runtime.server.listen(0, '127.0.0.1', () => resolve()));
+    const { port } = runtime.server.address() as { port: number };
+    const base = `http://127.0.0.1:${port}`;
+    const getStatus = (headers: Record<string, string>) =>
+      new Promise<number>((resolve, reject) => {
+        http
+          .get({ host: '127.0.0.1', port, path: '/api/health', headers }, (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          })
+          .on('error', reject);
+      });
+    const wsOpens = (origin: string) =>
+      new Promise<boolean>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin });
+        ws.on('open', () => {
+          ws.close();
+          resolve(true);
+        });
+        ws.on('error', () => resolve(false));
+      });
+
+    try {
+      // Same-origin UI, the Vite dev server and clients without an Origin are accepted.
+      expect((await fetch(`${base}/api/health`)).status).toBe(200);
+      expect((await fetch(`${base}/api/health`, { headers: { Origin: 'http://localhost:5173' } })).status).toBe(200);
+      // A page on another site is rejected, including the CORS preflight.
+      expect((await fetch(`${base}/api/health`, { headers: { Origin: 'https://evil.example' } })).status).toBe(403);
+      const preflight = await fetch(`${base}/api/engines`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST' },
+      });
+      expect(preflight.status).toBe(403);
+      // A request addressed to a non-local host name (DNS rebinding) is rejected.
+      expect(await getStatus({ Host: `127.0.0.1:${port}` })).toBe(200);
+      expect(await getStatus({ Host: `evil.example:${port}` })).toBe(403);
+      // WebSocket handshakes are checked too, since CORS does not apply to them.
+      expect(await wsOpens(`http://localhost:${port}`)).toBe(true);
+      expect(await wsOpens('https://evil.example')).toBe(false);
     } finally {
       await runtime.close();
     }
