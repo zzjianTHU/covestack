@@ -1,3 +1,6 @@
+import { resolveModelProfile } from '../adapters/model-capabilities.js';
+import { RunTokens } from '../mcp/scope.js';
+import { assertWaveParentsAccepted } from './wave-runner.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -58,8 +61,10 @@ import type { HeartbeatWatchdog } from './heartbeat.js';
 import type { QuotaTracker } from './quota.js';
 
 export interface HandleChatInput {
+  metadata?: Record<string, unknown>;
   content: string;
   roleId?: string;
+  engineOverride?: string;
   modelOverride?: string;
   effortOverride?: string;
   permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
@@ -82,19 +87,107 @@ export interface HandleChatResult {
   runs: TaskRun[];
 }
 
+const LEGACY_ROLE_ALIASES: Array<[string, string]> = [
+  ['项目经理', 'role-pmo'],
+  ['总控', 'role-pmo'],
+  ['点子王', 'role-idea-king'],
+  ['军师', 'role-idea-king'],
+  ['方案顾问', 'role-idea-king'],
+  ['前端设计师', 'role-frontend'],
+  ['前端大师', 'role-frontend'],
+  ['界面工程', 'role-frontend'],
+  ['后端大师', 'role-backend'],
+  ['后端工程', 'role-backend'],
+  ['审查官', 'role-reviewer'],
+  ['代码审查', 'role-reviewer'],
+  ['审查', 'role-reviewer'],
+  ['测试工程师', 'role-tester'],
+  ['测试官', 'role-tester'],
+  ['测试验证', 'role-tester'],
+  ['文案高手', 'role-copywriter'],
+  ['文案官', 'role-copywriter'],
+  ['文档与表达', 'role-copywriter'],
+  ['调研员', 'role-researcher'],
+  ['技术调研', 'role-researcher'],
+  ['核查员', 'role-checker'],
+  ['核查官', 'role-checker'],
+  ['事实核查', 'role-checker'],
+];
+
 export function parseRoleMentions(content: string, roles: Role[]): Role[] {
-  const matches = content.match(/@([^\s@，。！？,.:;!?]+)/g);
-  if (!matches) return [];
+  if (!content.includes('@') || roles.length === 0) return [];
 
-  const found: Role[] = [];
+  const hits: Array<{ pos: number; role: Role }> = [];
   const seen = new Set<string>();
+  const consumedSpans: Array<[number, number]> = [];
 
-  for (const token of matches) {
-    const clean = token.slice(1).toLowerCase();
+  // Pass 1: exact multi-word & slug match longest-first (supports spaced names like "@Launch 拆片官" vs "@Launch Video 制片老师")
+  const rolesLongestFirst = [...roles].sort(
+    (a, b) => Math.max(b.name.length, b.slug.length) - Math.max(a.name.length, a.slug.length)
+  );
+  const lowerContent = content.toLowerCase();
+
+  for (let idx = 0; idx < content.length; idx++) {
+    if (content[idx] !== '@') continue;
+    // Skip email-like ASCII alphanumeric prefix right before '@'
+    if (idx > 0 && /[a-zA-Z0-9._-]/.test(content[idx - 1])) continue;
+    if (consumedSpans.some(([s, e]) => idx >= s && idx < e)) continue;
+
+    const afterAt = lowerContent.slice(idx + 1);
+    let matchedRole: Role | undefined;
+    let matchedLen = 0;
+
+    for (const r of rolesLongestFirst) {
+      const candidates = [r.name.toLowerCase().trim(), r.slug.toLowerCase().trim()].filter(Boolean);
+      for (const cand of candidates) {
+        if (!afterAt.startsWith(cand)) continue;
+        const lastChar = cand[cand.length - 1] || '';
+        const nextChar = afterAt[cand.length] || '';
+        // Prevent partial ASCII token collision (e.g. "@codex" inside "@codex-pro"), while allowing CJK suffix right after name
+        if (/[a-z0-9_-]/i.test(lastChar) && /[a-z0-9_-]/i.test(nextChar)) {
+          continue;
+        }
+        if (cand.length > matchedLen) {
+          matchedRole = r;
+          matchedLen = cand.length;
+        }
+      }
+    }
+
+    if (matchedRole && matchedLen > 0) {
+      consumedSpans.push([idx, idx + 1 + matchedLen]);
+      if (!seen.has(matchedRole.id)) {
+        seen.add(matchedRole.id);
+        hits.push({ pos: idx, role: matchedRole });
+      }
+    }
+  }
+
+  // Pass 2: single-token shorthand & legacy alias fallback on any remaining unconsumed @tokens
+  let masked = content;
+  for (const [s, e] of consumedSpans) {
+    masked = masked.slice(0, s) + ' '.repeat(e - s) + masked.slice(e);
+  }
+
+  const tokenRegex = /@([^\s@，。！？,.:;!?]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(masked)) !== null) {
+    const pos = match.index;
+    if (pos > 0 && /[a-zA-Z0-9._-]/.test(masked[pos - 1])) continue;
+    const clean = match[1].toLowerCase();
     let role =
       roles.find((r) => r.slug.toLowerCase() === clean || r.name.toLowerCase() === clean) ||
       roles.find((r) => clean.startsWith(r.name.toLowerCase()) || clean.startsWith(r.slug.toLowerCase())) ||
       roles.find((r) => r.name.toLowerCase().startsWith(clean) || r.slug.toLowerCase().startsWith(clean));
+
+    if (!role) {
+      const aliasHit = LEGACY_ROLE_ALIASES.find(
+        ([alias]) => clean === alias || clean.startsWith(alias) || (clean.length >= 1 && alias.startsWith(clean))
+      );
+      if (aliasHit) {
+        role = roles.find((r) => r.id === aliasHit[1]);
+      }
+    }
 
     // Handle Chinese no-space shorthand like "@后端写模块" or "@审一下"
     if (!role) {
@@ -110,15 +203,25 @@ export function parseRoleMentions(content: string, roles: Role[]): Role[] {
           role = candidates[0];
           break;
         }
+        const aliasCandidates = Array.from(
+          new Set(
+            LEGACY_ROLE_ALIASES.filter(([alias]) => alias.startsWith(prefix)).map(([, roleId]) => roleId)
+          )
+        );
+        if (aliasCandidates.length === 1 && (len >= 2 || prefix.length === 1)) {
+          role = roles.find((r) => r.id === aliasCandidates[0]);
+          if (role) break;
+        }
       }
     }
 
     if (role && !seen.has(role.id)) {
       seen.add(role.id);
-      found.push(role);
+      hits.push({ pos, role });
     }
   }
-  return found;
+
+  return hits.sort((a, b) => a.pos - b.pos).map((h) => h.role);
 }
 
 export function parseSkillMentions(content: string, skills: SkillDescriptor[]): SkillDescriptor[] {
@@ -141,6 +244,7 @@ export function parseSkillMentions(content: string, skills: SkillDescriptor[]): 
 export function buildEffectiveSystemPrompt(params: {
   role: Role;
   project: Project;
+  pmoRole?: Session['pmoRole'];
   boundSkills?: SkillDescriptor[];
   invokedSkills?: SkillDescriptor[];
   ruleFiles?: ProjectRuleFile[];
@@ -157,6 +261,16 @@ export function buildEffectiveSystemPrompt(params: {
   );
 
   if (params.role.isCoordinator) {
+    sections.push(
+      [
+        '[主工作台 · 轻量弹性分流（小改直办 · 多任务拉分支 · 绝不卡壳）]',
+        '1. 按体量弹性分流（拒绝一刀切死板流程）：',
+        '   - 纯问答 / 查进度 / 聊架构：5～10 秒只读核查直接给人话结论，不碰文件。',
+        '   - 轻量小改 / 单点快修（改配置、打标记、修文案、单脚本微调 ≤ 2 个文件且预计 30 秒内可完结，或用户点名“直接改”）：直接在当前会话高效改完并自检（若主目录已有未提交杂项改动，可随手切独立分支/worktree），不要为几行改动强行走建单派人流程。',
+        '   - 多任务并行 / 跨模块功能 / 耗时构建与测试（≥ 2 项独立子任务、跨前后端模块或预计 > 1 分钟）：调 goal_upsert + lead_dispatch(goalId, prompt, wait=false) 异步派往独立 Git Worktree 分支交给对应强项专才（如后端/测试派 Codex、前端派 role-frontend、盲审派 role-reviewer），保持主目录干净且主对话框秒回不堵车；完成后用 worktree_diff 审阅或 worktree_merge(autoStash=true) 合流。',
+        '2. 兜底自愈（严禁因分工教条二次弹窗反问）：当用户已明确要求执行或刚点击过决策卡「批准执行」时，必须立即落地推进；若派单工具或目标专才引擎暂不可用，自动切独立 git worktree 分支亲自完成任务并汇报 Diff，严禁拿“违反主台不写代码分工”当借口停工或再弹决策卡反问用户。',
+      ].join('\n')
+    );
     sections.push(
       [
         '[原生决策卡弹窗协议]',
@@ -254,6 +368,13 @@ export function buildCliInjectionPreview(params: {
       ? ['--mode', 'auto', '--settings:deny-writes']
       : ['--mode', 'auto', '--dangerously-skip-permissions'];
     cliCommandPreview = `${bin} -p "[角色规范]\\n<effectiveSystemPrompt>\\n\\n[任务]\\n<task_prompt>" --output-format stream-json --model ${model}${hasEffortSuffix ? '' : ` --effort ${effort}`} ${permissionFlags.join(' ')}`;
+  } else if (params.engine.type === 'api') {
+    const fmt = params.engine.envVars?.COVE_API_FORMAT || 'openai';
+    const toolsList = isReadOnly
+      ? 'list_files, read_file, search_files'
+      : 'list_files, read_file, search_files, write_file, edit_file, run_command';
+    permissionFlags = [`protocol:${fmt}`, `permission:${params.role.permission}`];
+    cliCommandPreview = `POST ${params.engine.envVars?.COVE_API_BASE_URL || bin} (model=${model}, tools=[${toolsList}])`;
   } else {
     permissionFlags = [`permission:${params.role.permission}`];
     cliCommandPreview = `${bin} ${params.engine.argsTemplate || `--cwd "${params.project.repoPath}" --model ${model} --prompt "<combined_prompt>"`}`;
@@ -379,8 +500,10 @@ const GRACEFUL_SHUTDOWN_ERROR = 'Daemon graceful shutdown';
 const MAX_RECOVERY_AGE_MS = 24 * 60 * 60 * 1000;
 
 export class PmoOrchestrator {
+  readonly runTokens = new RunTokens();
   private readonly writeLock = new WorktreeWriteLock();
   private readonly pendingDecisionsBySession = new Map<string, string[]>();
+  private readonly latestPlansBySession = new Map<string, Array<{ id: string; label: string; status: 'pending' | 'in_progress' | 'completed' }>>();
   private readonly wakeTimers = new Map<string, NodeJS.Timeout>();
   private readonly activeWakeProjects = new Set<string>();
   private readonly pendingWakeProjects = new Set<string>();
@@ -400,6 +523,17 @@ export class PmoOrchestrator {
     private readonly heartbeatWatchdog: HeartbeatWatchdog,
     private readonly broadcast?: (event: ServerWsEvent) => void
   ) {}
+
+  setSessionPlanSnapshot(
+    sessionId: string,
+    items: Array<{ id: string; label: string; status: 'pending' | 'in_progress' | 'completed' }>
+  ): void {
+    if (items.length > 0) {
+      this.latestPlansBySession.set(sessionId, items);
+    } else {
+      this.latestPlansBySession.delete(sessionId);
+    }
+  }
 
   setAutoWakeDebounceMs(ms: number): void {
     this.autoWakeDebounceMs = Math.max(0, ms);
@@ -620,21 +754,88 @@ export class PmoOrchestrator {
     return cfgPath;
   }
 
+  private buildCrossEngineSessionHistory(sessionId: string): string {
+    const anchor = this.db.prepare(
+      `SELECT rowid, content FROM messages WHERE session_id = ? AND sender_type = 'system'
+       AND json_extract(metadata, '$.kind') = 'compaction_anchor' ORDER BY rowid DESC LIMIT 1`
+    ).get(sessionId) as { rowid: number; content: string } | undefined;
+    const firstUser = anchor ? undefined : this.db.prepare(
+      "SELECT rowid FROM messages WHERE session_id = ? AND sender_type = 'user' ORDER BY rowid LIMIT 1"
+    ).get(sessionId) as { rowid: number } | undefined;
+    if (!anchor && !firstUser) return '';
+    const afterRow = anchor?.rowid ?? (firstUser!.rowid - 1);
+    const rows = this.db.prepare(
+      `SELECT sender_type, role_id, content FROM messages WHERE session_id = ? AND rowid > ?
+       ORDER BY rowid DESC LIMIT 17`
+    ).all(sessionId, afterRow) as Array<{ sender_type: string; role_id: string | null; content: string }>;
+    const prior = rows.reverse();
+    if (prior.at(-1)?.sender_type === 'user') prior.pop();
+
+    const rolesMap = new Map(this.listRoles().map((r) => [r.id, r.name]));
+    const formatted: string[] = [];
+    for (const msg of prior.slice(-16)) {
+      const text = (msg.content || '').trim();
+      if (!text) continue;
+      const clipped = text.length > 2600 ? `${text.slice(0, 2600)}\n...(前文节选)...` : text;
+      if (msg.sender_type === 'user') {
+        formatted.push(`[用户]:\n${clipped}`);
+      } else if (msg.sender_type === 'role') {
+        const rName = (msg.role_id && rolesMap.get(msg.role_id)) || 'Genie';
+        formatted.push(`[${rName}]:\n${clipped}`);
+      } else {
+        formatted.push(`[系统记录]: ${clipped.slice(0, 500)}`);
+      }
+    }
+    if (!anchor && formatted.length === 0) return '';
+
+    // Bound total history budget to ~15,000 chars while preserving the most recent turns
+    let totalChars = 0;
+    const keptRev: string[] = [];
+    for (let i = formatted.length - 1; i >= 0; i--) {
+      if (totalChars + formatted[i].length > 15_000 && keptRev.length >= 2) break;
+      keptRev.push(formatted[i]);
+      totalChars += formatted[i].length;
+    }
+    keptRev.reverse();
+
+    return [
+      '[本会话前序跨模型完整上下文（你可能由用户在当前轮次切换了新的模型或账号，请无缝承接上方已讨论的架构方案、规则约定与代码进展，严禁要求用户重复背景）]',
+      ...(anchor ? [anchor.content] : []),
+      ...keptRev,
+    ].join('\n\n');
+  }
+
+  private releaseGoalRun(goalId: string, runId: string, now: number): void {
+    const next = this.db.prepare(`SELECT id, status, last_heartbeat_at FROM task_runs
+      WHERE goal_id = ? AND status IN ('running','queued','stalled')
+      ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'stalled' THEN 1 ELSE 2 END,
+        started_at, id LIMIT 1`).get(goalId) as
+      { id: string; status: string; last_heartbeat_at: number } | undefined;
+    const health = !next ? 'idle' : next.status === 'stalled' ? 'stalled' : 'active';
+    this.db.prepare(`UPDATE goals SET active_run_id = ?, runtime_health = ?, last_heartbeat_at = ?, updated_at = ?
+      WHERE id = ? AND active_run_id = ?`).run(next?.id ?? null, health, next?.last_heartbeat_at ?? now, now, goalId, runId);
+  }
+
   async dispatchRoleTask(params: {
     session: Session;
     project: Project;
     role: Role;
     prompt: string;
     goalId?: string | null;
+    engineOverride?: string;
     modelOverride?: string;
     effortOverride?: string;
     permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
     resumeSessionId?: string | null;
     externalSessionTargetId?: string | null;
     useWorktree?: boolean;
+    pinSessionWorkspace?: boolean;
     forceIsolatedWorktree?: boolean;
     capsuleMode?: 'none' | 'facts_only' | 'full';
     extraContextNote?: string;
+    requireWorktree?: boolean;
+    beforeCliStart?: () => void;
+    onQueued?: () => void;
     streamToChat?: boolean;
     invokedSkills?: SkillDescriptor[];
     originKind?: TaskRunOriginKind;
@@ -647,23 +848,34 @@ export class PmoOrchestrator {
     degradedNotice?: string;
   }> {
     const resolution = this.quotaTracker.resolveEngineForRole(params.role, {
+      engineOverride: params.engineOverride,
       modelOverride: params.modelOverride,
       effortOverride: params.effortOverride,
     });
 
+    const isExplicitReadOnly =
+      params.role.permission === 'read_only' || params.permissionPreset === 'read_only';
+    const effectiveRolePermission: RolePermission = isExplicitReadOnly
+      ? 'read_only'
+      : params.role.permission;
+    const effectivePermissionPreset = params.permissionPreset;
+    const allowMcpOrchestration = Boolean(
+      params.role.isCoordinator && params.permissionPreset !== 'read_only'
+    );
+
     const isWritable =
-      params.role.permission !== 'read_only' && params.permissionPreset !== 'read_only';
+      effectiveRolePermission !== 'read_only' && effectivePermissionPreset !== 'read_only';
     const forceNewWorktree = Boolean(params.forceIsolatedWorktree && isWritable);
     const wantsWorktree =
       forceNewWorktree ||
       (isWritable &&
         (params.useWorktree === true ||
-          (params.useWorktree !== false && params.role.permission === 'worktree_write')));
+          (params.useWorktree !== false && effectiveRolePermission === 'worktree_write')));
 
     let cwd = params.project.repoPath;
     let worktreeId: string | null = forceNewWorktree ? null : params.session.worktreeId ?? null;
 
-    if (!forceNewWorktree && !worktreeId && params.goalId) {
+    if (!params.pinSessionWorkspace && !forceNewWorktree && !worktreeId && params.goalId) {
       const goalRow = this.db
         .prepare('SELECT worktree_id FROM goals WHERE id = ?')
         .get(params.goalId) as { worktree_id: string | null } | undefined;
@@ -672,7 +884,11 @@ export class PmoOrchestrator {
       }
     }
 
-    if (wantsWorktree) {
+    if (params.pinSessionWorkspace && worktreeId) {
+      const tree=this.db.prepare("SELECT path FROM worktrees WHERE id=? AND status='active'").get(worktreeId) as {path:string}|undefined;
+      if (!tree || !fs.existsSync(tree.path)) throw new Error('Annotated worktree is unavailable');
+      cwd=tree.path;
+    } else if (!params.pinSessionWorkspace && wantsWorktree) {
       let resolvedActive = false;
       if (!forceNewWorktree && worktreeId) {
         const wtRow = this.db
@@ -725,6 +941,10 @@ export class PmoOrchestrator {
       }
     }
 
+    if (params.requireWorktree && (!worktreeId || cwd === params.project.repoPath)) {
+      throw new Error('自动派发需要可用的隔离 Git 工作树');
+    }
+
     const physicalLockKey = !isWritable
       ? null
       : worktreeId
@@ -748,7 +968,7 @@ export class PmoOrchestrator {
         `INSERT INTO task_runs (
           id, session_id, project_id, goal_id, role_id, worker_node_id,
           engine_id, model, worktree_id, status, origin_kind, recovery_attempt, started_at, last_heartbeat_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`
       )
       .run(
         runId,
@@ -912,12 +1132,40 @@ export class PmoOrchestrator {
       }
     }
 
+    const targetSessIdForResume = params.externalSessionTargetId || params.session.id;
+    const lastCompletedRun = this.db
+      .prepare(
+        `SELECT engine_id, role_id FROM task_runs
+         WHERE session_id = ? AND status = 'completed'
+         ORDER BY started_at DESC LIMIT 1`
+      )
+      .get(targetSessIdForResume) as { engine_id: string; role_id: string } | undefined;
+    const switchedContextMidSession = Boolean(
+      lastCompletedRun &&
+        (lastCompletedRun.engine_id !== resolution.engine.id ||
+          lastCompletedRun.role_id !== params.role.id)
+    );
+
+    const liveSession = this.getSessionOrThrow(targetSessIdForResume);
+    const capabilities = resolveModelProfile(resolution.engine, resolution.model, resolution.effort);
+    const effectiveResumeAllowed = capabilities.resume && params.resumeSessionId === liveSession.externalSessionId;
+    let effectiveResumeSessionId = effectiveResumeAllowed ? params.resumeSessionId ?? null : null;
+    if (effectiveResumeSessionId && switchedContextMidSession) {
+      effectiveResumeSessionId = null;
+    }
+
+    const crossEngineHistoryNote =
+      !effectiveResumeSessionId || switchedContextMidSession
+        ? this.buildCrossEngineSessionHistory(targetSessIdForResume)
+        : '';
+
     const controlContextLine = `[CoveWorker 调度上下文] projectId=${params.project.id}, sessionId=${params.session.id}${params.goalId ? `, goalId=${params.goalId}` : ''}, spawnDepth=${params.session.spawnDepth ?? 0}`;
     const extraContextNote = [
       controlContextLine,
       leadProgressNote,
       ...capsuleParts,
       subagentRosterNote,
+      crossEngineHistoryNote,
       params.extraContextNote || '',
     ]
       .filter(Boolean)
@@ -926,27 +1174,21 @@ export class PmoOrchestrator {
     const effectiveSystemPrompt = buildEffectiveSystemPrompt({
       role: params.role,
       project: params.project,
+      pmoRole: params.session.pmoRole,
       boundSkills,
       invokedSkills: params.invokedSkills,
       ruleFiles: skillScan.ruleFiles,
       extraContextNote,
     });
 
-    let effectiveResumeSessionId = params.resumeSessionId ?? null;
-    if (effectiveResumeSessionId) {
-      const targetSessId = params.externalSessionTargetId || params.session.id;
-      const lastCompletedRun = this.db
-        .prepare(
-          `SELECT engine_id FROM task_runs
-           WHERE session_id = ? AND status = 'completed'
-           ORDER BY started_at DESC LIMIT 1`
-        )
-        .get(targetSessId) as { engine_id: string } | undefined;
-      if (lastCompletedRun && lastCompletedRun.engine_id !== resolution.engine.id) {
-        effectiveResumeSessionId = null;
-      }
-    }
-
+    const token = this.runTokens.issue({
+      projectId: params.project.id,
+      sessionId: params.session.id,
+      goalId: params.goalId,
+      permission: isWritable ? effectiveRolePermission : 'read_only',
+      allowOrchestration: allowMcpOrchestration,
+      spawnDepth: params.session.spawnDepth,
+    });
     try {
       const result = await worker.execute(
         {
@@ -959,17 +1201,30 @@ export class PmoOrchestrator {
           engine: resolution.engine,
           model: resolution.model,
           effort: resolution.effort,
-          permission: params.role.permission,
-          permissionPreset: params.permissionPreset,
+          permission: effectiveRolePermission,
+          permissionPreset: effectivePermissionPreset,
+          allowMcpOrchestration,
           cwd,
           prompt: params.prompt,
           systemPrompt: effectiveSystemPrompt,
           resumeSessionId: effectiveResumeSessionId,
           mcpConfigPath,
-          mcpHttpUrl,
+          mcpHttpUrl: mcpHttpUrl + '&mcpToken=' + token,
           mcpEnv,
+          lane:
+            params.session.pmoRole === 'primary' && !params.goalId ? 'interactive' : 'background',
         },
         {
+          onQueued: params.onQueued,
+          onStart: () => {
+            params.beforeCliStart?.();
+            const started = Date.now();
+            this.db.prepare("UPDATE task_runs SET status = 'running', started_at = ?, last_heartbeat_at = ? WHERE id = ?")
+              .run(started, started, runId);
+            this.broadcast?.({ type: 'run:status', payload: {
+              run: { ...mapTaskRunRow(runRowInitial), status: 'running', startedAt: started, lastHeartbeatAt: started },
+            } });
+          },
           onHeartbeat: () => this.heartbeatWatchdog.recordHeartbeat(runId),
           onTextDelta: (delta) => {
             if (params.streamToChat !== false) {
@@ -999,6 +1254,7 @@ export class PmoOrchestrator {
             });
           },
           onPlanUpdate: (items) => {
+            this.setSessionPlanSnapshot(params.session.id, items);
             this.broadcast?.({
               type: 'run:plan',
               payload: {
@@ -1017,8 +1273,8 @@ export class PmoOrchestrator {
               params.session.roleId === params.role.id
             ) {
               this.db
-                .prepare('UPDATE sessions SET external_session_id = ?, updated_at = ? WHERE id = ?')
-                .run(extId, Date.now(), targetSessId);
+                .prepare('UPDATE sessions SET external_session_id = ?, updated_at = ? WHERE id = ? AND compaction_count = ?')
+                .run(extId, Date.now(), targetSessId, liveSession.compactionCount);
             }
           },
           onRateLimit: (engineId, message, cooldownMs) => {
@@ -1052,17 +1308,18 @@ export class PmoOrchestrator {
         result.inputTokens,
         result.outputTokens
       );
+      const reportedTokens = result.inputTokens + result.outputTokens;
+      // Some CLI versions omit usage entirely; keep billing counters separate from the window estimate.
+      const windowDelta = reportedTokens || Math.ceil((params.prompt.length + result.finalText.length
+        + (effectiveResumeSessionId ? 0 : effectiveSystemPrompt.length)) / 3);
       this.contextManager.addSessionTokens(
-        params.session.id,
-        result.inputTokens + result.outputTokens
+        targetSessIdForResume,
+        windowDelta,
+        liveSession.compactionCount
       );
 
       if (params.goalId) {
-        this.db
-          .prepare(
-            `UPDATE goals SET active_run_id = NULL, runtime_health = 'idle', last_heartbeat_at = ?, updated_at = ? WHERE id = ?`
-          )
-          .run(finishedAt, finishedAt, params.goalId);
+        this.releaseGoalRun(params.goalId, runId, finishedAt);
         const goalRow = this.db
           .prepare('SELECT * FROM goals WHERE id = ?')
           .get(params.goalId) as Record<string, unknown> | undefined;
@@ -1080,13 +1337,19 @@ export class PmoOrchestrator {
       const doneRun = mapTaskRunRow(doneRow);
       this.broadcast?.({ type: 'run:status', payload: { run: doneRun } });
 
+      const seenStepIds = new Set(traceSteps.map((s) => s.id));
+      const mergedTraceSteps = [
+        ...traceSteps,
+        ...result.steps.filter((s) => !seenStepIds.has(s.id)),
+      ];
+
       return {
         run: doneRun,
         finalText: result.finalText,
         handoffSummary: result.handoffSummary,
         trace: {
           durationMs: finishedAt - now,
-          steps: [...traceSteps, ...result.steps],
+          steps: mergedTraceSteps,
           artifactIds: result.artifactIds,
         },
         degradedNotice: resolution.degraded ? resolution.reason : undefined,
@@ -1094,19 +1357,20 @@ export class PmoOrchestrator {
     } catch (err) {
       const finishedAt = Date.now();
       const errMsg = err instanceof Error ? err.message : String(err);
-      const isCancelled = /aborted/i.test(errMsg);
+      const isCancelled = /aborted|interrupted/i.test(errMsg);
       this.db
         .prepare(
           `UPDATE task_runs SET status = ?, finished_at = ?, error = ? WHERE id = ?`
         )
         .run(isCancelled ? 'cancelled' : 'failed', finishedAt, errMsg, runId);
+      if (isCancelled && targetSessIdForResume) {
+        this.db
+          .prepare('UPDATE sessions SET external_session_id = NULL WHERE id = ?')
+          .run(targetSessIdForResume);
+      }
 
       if (params.goalId) {
-        this.db
-          .prepare(
-            `UPDATE goals SET active_run_id = NULL, runtime_health = 'idle', updated_at = ? WHERE id = ?`
-          )
-          .run(finishedAt, params.goalId);
+        this.releaseGoalRun(params.goalId, runId, finishedAt);
       }
 
       const failRow = this.db
@@ -1114,9 +1378,10 @@ export class PmoOrchestrator {
         .get(runId) as Record<string, unknown>;
       this.broadcast?.({ type: 'run:status', payload: { run: mapTaskRunRow(failRow) } });
       throw err;
-    }
+    } finally { this.runTokens.active.delete(token); }
     };
 
+    if (physicalLockKey && this.writeLock.isLocked(physicalLockKey)) params.onQueued?.();
     return physicalLockKey
       ? this.writeLock.withLock(physicalLockKey, executeLockedOrParallel)
       : executeLockedOrParallel();
@@ -1131,6 +1396,18 @@ export class PmoOrchestrator {
   }): ChatMessage | null {
     const pendingDecisionIds = this.pendingDecisionsBySession.get(params.sessionId) ?? [];
     this.pendingDecisionsBySession.delete(params.sessionId);
+    const planSnapshot = this.latestPlansBySession.get(params.sessionId);
+    if (planSnapshot && planSnapshot.length > 0) {
+      this.latestPlansBySession.delete(params.sessionId);
+      // Clear live floating checklist on the client now that the turn is finished (snapshot is preserved in message metadata)
+      this.broadcast?.({
+        type: 'run:plan',
+        payload: {
+          sessionId: params.sessionId,
+          items: [],
+        },
+      });
+    }
 
     const trimmed = params.content.trim();
     const firstDecisionId =
@@ -1139,6 +1416,7 @@ export class PmoOrchestrator {
       ...(params.metadata || {}),
       ...(firstDecisionId ? { decisionId: firstDecisionId } : {}),
       ...(pendingDecisionIds.length > 0 ? { decisionIds: pendingDecisionIds } : {}),
+      ...(planSnapshot && planSnapshot.length > 0 ? { planItems: planSnapshot } : {}),
     };
 
     if (!trimmed) {
@@ -1313,6 +1591,24 @@ export class PmoOrchestrator {
   ): ChatMessage | null {
     const primary = this.getPrimaryPmoSession(projectId);
     if (!primary) return null;
+    const lastRow = this.db
+      .prepare(
+        `SELECT id, sender_type, content, created_at FROM messages WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(primary.id) as
+      | { id: string; sender_type: string; content: string; created_at: number }
+      | undefined;
+    if (
+      lastRow &&
+      lastRow.sender_type === 'system' &&
+      lastRow.content === text &&
+      Date.now() - Number(lastRow.created_at) < 90_000
+    ) {
+      const existing = this.db
+        .prepare('SELECT * FROM messages WHERE id = ?')
+        .get(lastRow.id) as Record<string, unknown>;
+      return mapMessageRow(existing);
+    }
     return this.insertMessage({
       sessionId: primary.id,
       senderType: 'system',
@@ -1413,7 +1709,9 @@ export class PmoOrchestrator {
     if (input.runId) {
       const existing = this.db
         .prepare(
-          `SELECT * FROM pmo_incidents WHERE run_id = ? AND category = ? AND status = 'open' LIMIT 1`
+          input.category === 'stalled'
+            ? `SELECT * FROM pmo_incidents WHERE run_id = ? AND category = ? LIMIT 1`
+            : `SELECT * FROM pmo_incidents WHERE run_id = ? AND category = ? AND status = 'open' LIMIT 1`
         )
         .get(input.runId, input.category) as Record<string, unknown> | undefined;
       if (existing) {
@@ -1462,20 +1760,14 @@ export class PmoOrchestrator {
             | { title: string }
             | undefined)
         : undefined;
-      const severityIcon =
-        input.severity === 'blocker' || input.severity === 'error'
-          ? '🚨'
-          : input.severity === 'warning'
-            ? '⚠️'
-            : 'ℹ️';
       const detailSnippet = cleanDetail
-        ? `\n> ${cleanDetail.replace(/\s+/g, ' ').trim().slice(0, 220)}`
+        ? `\n> ${cleanDetail.replace(/\s+/g, ' ').trim().slice(0, 260)}`
         : '';
       this.insertMessage({
         sessionId: primary.id,
         senderType: 'system',
         roleId: input.roleId ?? null,
-        content: `${severityIcon} **${input.roleName}**${goalRow ? `（任务「${goalRow.title}」）` : ''}遇到问题：${cleanSummary}${detailSnippet}`,
+        content: `**${input.roleName}**${goalRow ? `（任务「${goalRow.title}」）` : ''}遇到问题：${cleanSummary}${detailSnippet}`,
         metadata: {
           kind: 'pmo_escalation',
           incidentId: incident.id,
@@ -1485,6 +1777,9 @@ export class PmoOrchestrator {
           sourceSessionId: input.sessionId ?? null,
           roleId: input.roleId ?? null,
           roleName: input.roleName,
+          goalTitle: goalRow?.title ?? null,
+          summary: cleanSummary,
+          detail: cleanDetail ? cleanDetail.slice(0, 800) : null,
         },
       });
     }
@@ -1651,11 +1946,21 @@ export class PmoOrchestrator {
         `请按第一性原理快速判断：\n1. 若可通过调整派工、切换策略/角色或调用 lead_dispatch / subagent_send 自主解决，可直接协调推进；\n2. 若涉及环境/登录/外部依赖/方向风险需人类确认，请用 decision_create 生成决策卡或用简洁人话向用户说明卡点与恢复建议；\n3. 切勿假装成功，也不要对同一卡点无脑死循环重试。`,
       ].join('\n\n');
 
+      const lastUserChatRun = this.db
+        .prepare(
+          `SELECT engine_id, model FROM task_runs
+           WHERE session_id = ? AND origin_kind = 'chat'
+           ORDER BY started_at DESC LIMIT 1`
+        )
+        .get(primary.id) as { engine_id: string; model: string } | undefined;
+
       const res = await this.dispatchRoleTask({
         session: primary,
         project,
         role: pmoRole,
         prompt: wakePrompt,
+        engineOverride: lastUserChatRun?.engine_id || undefined,
+        modelOverride: lastUserChatRun?.model || undefined,
         resumeSessionId: primary.externalSessionId,
         useWorktree: false,
         streamToChat: true,
@@ -1677,7 +1982,7 @@ export class PmoOrchestrator {
       this.acknowledgeShownIncidents(projectId, openUnwoken);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      if (!this.disposed && !/aborted/i.test(errMsg)) {
+      if (!this.disposed && !/aborted|interrupted|cancelled/i.test(errMsg)) {
         this.insertMessage({
           sessionId: primary.id,
           senderType: 'system',
@@ -1713,19 +2018,31 @@ export class PmoOrchestrator {
          SET status = 'cancelled',
              finished_at = ?,
              error = COALESCE(error, 'Daemon restarted'),
-             recovery_status = 'pending'
-         WHERE status IN ('running', 'queued', 'stalled')`
+             recovery_status = CASE WHEN origin_kind = 'dependency_wave' AND status = 'queued' THEN 'skipped' ELSE 'pending' END
+         WHERE status IN ('running', 'queued', 'stalled')
+           AND published_agent_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM exec_nodes n WHERE n.id = task_runs.worker_node_id)`
       )
       .run(now);
     this.db
       .prepare(
-        `UPDATE sessions SET status = 'idle', updated_at = ? WHERE status IN ('running', 'stalled')`
+        `UPDATE sessions SET status = 'idle', updated_at = ?
+         WHERE status IN ('running', 'stalled')
+           AND exec_node_id IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM task_runs r JOIN exec_nodes n ON n.id = r.worker_node_id
+             WHERE r.session_id = sessions.id AND r.status IN ('running', 'queued', 'stalled')
+           )`
       )
       .run(now);
     this.db
       .prepare(
         `UPDATE goals SET active_run_id = NULL, runtime_health = 'idle', updated_at = ?
-         WHERE active_run_id IS NOT NULL OR runtime_health != 'idle'`
+         WHERE (active_run_id IS NOT NULL OR runtime_health != 'idle')
+           AND NOT EXISTS (
+             SELECT 1 FROM task_runs r JOIN exec_nodes n ON n.id = r.worker_node_id
+             WHERE r.goal_id = goals.id AND r.status IN ('running', 'queued', 'stalled')
+           )`
       )
       .run(now);
     const row = this.db
@@ -1742,19 +2059,31 @@ export class PmoOrchestrator {
            SET status = 'cancelled',
                finished_at = ?,
                error = COALESCE(error, ?),
-               recovery_status = 'pending'
-           WHERE status IN ('running', 'queued', 'stalled')`
+               recovery_status = CASE WHEN origin_kind = 'dependency_wave' AND status = 'queued' THEN 'skipped' ELSE 'pending' END
+           WHERE status IN ('running', 'queued', 'stalled')
+             AND published_agent_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM exec_nodes n WHERE n.id = task_runs.worker_node_id)`
         )
         .run(now, GRACEFUL_SHUTDOWN_ERROR);
       this.db
         .prepare(
-          `UPDATE sessions SET status = 'idle', updated_at = ? WHERE status IN ('running', 'stalled')`
+          `UPDATE sessions SET status = 'idle', updated_at = ?
+           WHERE status IN ('running', 'stalled')
+             AND exec_node_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM task_runs r JOIN exec_nodes n ON n.id = r.worker_node_id
+               WHERE r.session_id = sessions.id AND r.status IN ('running', 'queued', 'stalled')
+             )`
         )
         .run(now);
       this.db
         .prepare(
           `UPDATE goals SET active_run_id = NULL, runtime_health = 'idle', updated_at = ?
-           WHERE active_run_id IS NOT NULL OR runtime_health != 'idle'`
+           WHERE (active_run_id IS NOT NULL OR runtime_health != 'idle')
+             AND NOT EXISTS (
+               SELECT 1 FROM task_runs r JOIN exec_nodes n ON n.id = r.worker_node_id
+               WHERE r.goal_id = goals.id AND r.status IN ('running', 'queued', 'stalled')
+             )`
         )
         .run(now);
       const row = this.db
@@ -2563,7 +2892,7 @@ export class PmoOrchestrator {
     return synced;
   }
 
-  summonTaskGenie(goalId: string, roleId: string): Session {
+  summonTaskGenie(goalId: string, roleId: string, parentSessionId?: string): Session {
     const goalRow = this.db
       .prepare('SELECT * FROM goals WHERE id = ?')
       .get(goalId) as Record<string, unknown> | undefined;
@@ -2573,21 +2902,49 @@ export class PmoOrchestrator {
     const role = this.listRoles().find((r) => r.id === roleId);
     if (!role) throw new Error(`Genie not found: ${roleId}`);
 
+    const overviewRow = this.db
+      .prepare(
+        `SELECT id, spawn_depth FROM sessions WHERE goal_id = ? AND pmo_role = 'task_overview' ORDER BY updated_at DESC LIMIT 1`
+      )
+      .get(goalId) as { id: string; spawn_depth: number | null } | undefined;
+    const resolvedParentId = parentSessionId || overviewRow?.id || null;
+    const resolvedDepth = (overviewRow?.spawn_depth ?? 0) + 1;
+
     const existing = this.db
       .prepare(
         `SELECT * FROM sessions WHERE goal_id = ? AND role_id = ? AND pmo_role = 'task_genie' AND archived = 0 LIMIT 1`
       )
       .get(goalId, roleId) as Record<string, unknown> | undefined;
-    if (existing) return mapSessionRow(existing);
+    if (existing) {
+      const mapped = mapSessionRow(existing);
+      if (!mapped.parentSessionId && resolvedParentId) {
+        this.db
+          .prepare('UPDATE sessions SET parent_session_id = ?, spawn_depth = ?, updated_at = ? WHERE id = ?')
+          .run(resolvedParentId, resolvedDepth, Date.now(), mapped.id);
+        return this.getSessionOrThrow(mapped.id);
+      }
+      return mapped;
+    }
 
     const id = `sess-${randomUUID().slice(0, 8)}`;
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO sessions (id, project_id, title, mode, pmo_role, role_id, goal_id, worktree_id, status, archived, created_at, updated_at)
-         VALUES (?, ?, ?, 'pmo_chat', 'task_genie', ?, ?, ?, 'idle', 0, ?, ?)`
+        `INSERT INTO sessions (id, project_id, title, mode, pmo_role, role_id, goal_id, worktree_id, parent_session_id, spawn_depth, status, archived, created_at, updated_at)
+         VALUES (?, ?, ?, 'pmo_chat', 'task_genie', ?, ?, ?, ?, ?, 'idle', 0, ?, ?)`
       )
-      .run(id, goal.projectId, `${goal.title} · ${role.name}`, role.id, goal.id, goal.worktreeId ?? null, now, now);
+      .run(
+        id,
+        goal.projectId,
+        `${goal.title} · ${role.name}`,
+        role.id,
+        goal.id,
+        goal.worktreeId ?? null,
+        resolvedParentId,
+        resolvedDepth,
+        now,
+        now
+      );
 
     const created = this.getSessionOrThrow(id);
     this.broadcast?.({ type: 'session:updated', payload: { session: created } });
@@ -2595,6 +2952,10 @@ export class PmoOrchestrator {
   }
 
   private resolveSessionRole(session: Session, roles: Role[], explicitRoleId?: string): Role {
+    if (explicitRoleId) {
+      const explicit = roles.find((r) => r.id === explicitRoleId);
+      if (explicit) return explicit;
+    }
     if (session.pmoRole === 'task_genie') {
       const exact = roles.find((r) => r.id === session.roleId);
       if (exact) return exact;
@@ -2629,6 +2990,24 @@ export class PmoOrchestrator {
       roles.find((r) => r.isCoordinator) ||
       roles[0]
     );
+  }
+
+  // Return a background receipt only when a nested CLI would wait behind a lock
+  // or occupied slot. Available capacity preserves the synchronous call contract.
+  private async dispatchWithReceipt<T, R>(
+    parentId: string | undefined, wait: boolean | undefined,
+    run: (onQueued?: () => void) => Promise<T>, receipt: R
+  ): Promise<T | R> {
+    if (wait === false) {
+      void run();
+      return receipt;
+    }
+    const parentActive = parentId && this.db.prepare(`SELECT 1 FROM task_runs WHERE session_id = ?
+      AND worker_node_id = 'local-main' AND status IN ('running','stalled') LIMIT 1`).get(parentId);
+    if (!parentActive) return run();
+    let notifyQueued!: () => void;
+    const queued = new Promise<R>(resolve => { notifyQueued = () => resolve(receipt); });
+    return Promise.race([run(notifyQueued), queued]);
   }
 
   async spawnSubagent(input: {
@@ -2805,9 +3184,10 @@ export class PmoOrchestrator {
       });
     }
 
-    const executeChild = async () => {
+    const executeChild = async (onQueued?: () => void) => {
       try {
         const res = await this.dispatchRoleTask({
+          onQueued,
           session: childSession,
           project,
           role: resolvedRole,
@@ -2904,38 +3284,39 @@ export class PmoOrchestrator {
         };
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        this.insertMessage({
-          sessionId: childId,
-          senderType: 'system',
-          content: `⚠️ Subagent 执行失败：${errMsg}`,
-          metadata: { kind: 'subagent_error', parentSessionId: parent.id },
-        });
-        if (overviewForReceipt) {
+        const isCancelled = /aborted|interrupted|cancelled/i.test(errMsg);
+        if (!isCancelled) {
           this.insertMessage({
-            sessionId: overviewForReceipt.id,
+            sessionId: childId,
             senderType: 'system',
-            roleId: resolvedRole.id,
-            content: `⚠️ **${resolvedRole.name}**（\`${childId}\`）执行失败：${errMsg}`,
-            metadata: {
-              kind: 'subagent_visibility_receipt',
-              childSessionId: childId,
-              parentSessionId: parent.id,
-            },
+            content: `⚠️ Subagent 执行失败：${errMsg}`,
+            metadata: { kind: 'subagent_error', parentSessionId: parent.id },
           });
-        } else if (input.wait === false && parent.pmoRole === 'task_overview') {
-          this.insertMessage({
-            sessionId: parent.id,
-            senderType: 'system',
-            roleId: resolvedRole.id,
-            content: `⚠️ **${resolvedRole.name}**（\`${childId}\`）执行失败：${errMsg}`,
-            metadata: {
-              kind: 'subagent_visibility_receipt',
-              childSessionId: childId,
-              parentSessionId: parent.id,
-            },
-          });
-        }
-        if (!/aborted/i.test(errMsg)) {
+          if (overviewForReceipt) {
+            this.insertMessage({
+              sessionId: overviewForReceipt.id,
+              senderType: 'system',
+              roleId: resolvedRole.id,
+              content: `⚠️ **${resolvedRole.name}**（\`${childId}\`）执行失败：${errMsg}`,
+              metadata: {
+                kind: 'subagent_visibility_receipt',
+                childSessionId: childId,
+                parentSessionId: parent.id,
+              },
+            });
+          } else if (input.wait === false && parent.pmoRole === 'task_overview') {
+            this.insertMessage({
+              sessionId: parent.id,
+              senderType: 'system',
+              roleId: resolvedRole.id,
+              content: `⚠️ **${resolvedRole.name}**（\`${childId}\`）执行失败：${errMsg}`,
+              metadata: {
+                kind: 'subagent_visibility_receipt',
+                childSessionId: childId,
+                parentSessionId: parent.id,
+              },
+            });
+          }
           this.reportIncidentToPmo({
             projectId: project.id,
             goalId: effectiveGoalId,
@@ -2967,18 +3348,10 @@ export class PmoOrchestrator {
       }
     };
 
-    if (input.wait === false) {
-      void executeChild();
-      return {
-        childSessionId: childId,
-        status: 'running',
-        roleId: resolvedRole.id,
-        roleName: resolvedRole.name,
-        worktreeId: inheritedWorktreeId,
-      };
-    }
-
-    return executeChild();
+    return this.dispatchWithReceipt(parent.id, input.wait, executeChild, {
+      childSessionId: childId, status: 'running' as const, roleId: resolvedRole.id,
+      roleName: resolvedRole.name, worktreeId: inheritedWorktreeId,
+    });
   }
 
   async sendToSubagent(
@@ -3014,9 +3387,10 @@ export class PmoOrchestrator {
       },
     });
 
-    const runTurn = async () => {
+    const runTurn = async (onQueued?: () => void) => {
       try {
         const res = await this.dispatchRoleTask({
+          onQueued,
           session: child,
           project,
           role,
@@ -3065,13 +3439,13 @@ export class PmoOrchestrator {
         };
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        this.insertMessage({
-          sessionId: childSessionId,
-          senderType: 'system',
-          content: `⚠️ Subagent 续接失败：${errMsg}`,
-          metadata: { kind: 'subagent_error' },
-        });
-        if (!/aborted/i.test(errMsg)) {
+        if (!/aborted|interrupted|cancelled/i.test(errMsg)) {
+          this.insertMessage({
+            sessionId: childSessionId,
+            senderType: 'system',
+            content: `⚠️ Subagent 续接失败：${errMsg}`,
+            metadata: { kind: 'subagent_error' },
+          });
           this.reportIncidentToPmo({
             projectId: project.id,
             goalId: child.goalId ?? null,
@@ -3101,17 +3475,14 @@ export class PmoOrchestrator {
       }
     };
 
-    if (input.wait === false) {
-      void runTurn();
-      return { childSessionId, status: 'running' };
-    }
-
-    return runTurn();
+    return this.dispatchWithReceipt(input.parentSessionId, input.wait, runTurn, {
+      childSessionId, status: 'running' as const,
+    });
   }
 
   async leadDispatch(
     goalId: string,
-    input: { prompt: string; parentSessionId?: string; wait?: boolean }
+    input: { prompt: string; parentSessionId?: string; wait?: boolean; beforeCliStart?: () => void }
   ): Promise<{
     goalId: string;
     overviewSessionId: string;
@@ -3121,10 +3492,12 @@ export class PmoOrchestrator {
     finalText?: string;
     error?: string;
   }> {
+    assertWaveParentsAccepted(this.db, goalId);
     const overview = this.ensureTaskOverviewSession(goalId);
     const project = this.getProjectOrThrow(overview.projectId);
     const roles = this.listRoles();
     const leadRole = this.resolveSessionRole(overview, roles);
+    const isolateWave = Boolean(input.beforeCliStart) && leadRole.permission !== 'read_only';
 
     const senderLabel = input.parentSessionId
       ? this.getSessionOrThrow(input.parentSessionId).title
@@ -3153,19 +3526,22 @@ export class PmoOrchestrator {
     const shouldWake =
       input.wait === false || Boolean(primary && input.parentSessionId !== primary.id);
 
-    const runLead = async () => {
+    const runLead = async (onQueued?: () => void) => {
       try {
         const res = await this.dispatchRoleTask({
+          onQueued,
           session: overview,
+          beforeCliStart: input.beforeCliStart ?? (() => assertWaveParentsAccepted(this.db, goalId)),
           project,
-          role: leadRole,
+          role: isolateWave ? { ...leadRole, permission: 'worktree_write' } : leadRole,
+          requireWorktree: isolateWave,
           prompt: promptText,
           goalId,
           permissionPreset: leadRole.permission === 'read_only' ? 'read_only' : 'auto',
           resumeSessionId: overview.externalSessionId,
-          useWorktree: leadRole.permission === 'worktree_write',
+          useWorktree: isolateWave || leadRole.permission === 'worktree_write',
           streamToChat: true,
-          originKind: 'lead_dispatch',
+          originKind: input.beforeCliStart ? 'dependency_wave' : 'lead_dispatch',
         });
 
         this.saveRoleReplyMessage({
@@ -3213,13 +3589,13 @@ export class PmoOrchestrator {
         };
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        this.insertMessage({
-          sessionId: overview.id,
-          senderType: 'system',
-          content: `⚠️ Task Lead 调度失败：${errMsg}`,
-          metadata: { kind: 'chat_error', roleId: leadRole.id },
-        });
-        if (!/aborted/i.test(errMsg)) {
+        if (!/aborted|interrupted|cancelled/i.test(errMsg)) {
+          this.insertMessage({
+            sessionId: overview.id,
+            senderType: 'system',
+            content: `⚠️ Task Lead 调度失败：${errMsg}`,
+            metadata: { kind: 'chat_error', roleId: leadRole.id },
+          });
           this.reportIncidentToPmo({
             projectId: project.id,
             goalId,
@@ -3252,18 +3628,10 @@ export class PmoOrchestrator {
       }
     };
 
-    if (input.wait === false) {
-      void runLead();
-      return {
-        goalId,
-        overviewSessionId: overview.id,
-        leadRoleId: leadRole.id,
-        leadRoleName: leadRole.name,
-        status: 'running',
-      };
-    }
-
-    return runLead();
+    return this.dispatchWithReceipt(input.parentSessionId, input.wait, runLead, {
+      goalId, overviewSessionId: overview.id, leadRoleId: leadRole.id,
+      leadRoleName: leadRole.name, status: 'running' as const,
+    });
   }
 
   markDownstreamStagesStale(goalId: string, triggerLabel: string): Goal | null {
@@ -3314,6 +3682,7 @@ export class PmoOrchestrator {
       track: GoalTrack;
       parentGoalId?: string | null;
       roleId?: string;
+      engineOverride?: string;
       modelOverride?: string;
       effortOverride?: string;
       permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
@@ -3396,6 +3765,7 @@ export class PmoOrchestrator {
     const chatResult = await this.handleChat(session.id, {
       content: input.content,
       roleId: input.roleId,
+      engineOverride: input.engineOverride,
       modelOverride: input.modelOverride,
       effortOverride: input.effortOverride,
       permissionPreset: input.permissionPreset,
@@ -3536,7 +3906,8 @@ export class PmoOrchestrator {
       this.autoWakeTimestamps.delete(project.id);
     }
     const roles = this.listRoles();
-    const mentionedRoles = parseRoleMentions(input.content, roles);
+    const feedback = input.metadata?.kind === 'diff_annotations';
+    const mentionedRoles = feedback ? [] : parseRoleMentions(input.content, roles);
     const scannedSkills = scanSkills(project.repoPath, {
       policyMap: getSkillPolicyMap(this.db),
     });
@@ -3547,7 +3918,7 @@ export class PmoOrchestrator {
       senderType: 'user',
       content: input.content,
       mentions: mentionedRoles.map((r) => r.slug),
-      metadata: input.attachments?.length ? { attachments: input.attachments } : null,
+      metadata: input.metadata ?? (input.attachments?.length ? { attachments: input.attachments } : null),
     });
 
     const attachmentNote = input.attachments?.length
@@ -3571,6 +3942,31 @@ export class PmoOrchestrator {
 
     const activeGoalId = input.goalId ?? session.goalId ?? null;
     const targetRole = this.resolveSessionRole(session, roles, input.roleId);
+    if (
+      input.roleId &&
+      targetRole.id !== session.roleId &&
+      (session.pmoRole === 'task_overview' || session.pmoRole === 'task_genie')
+    ) {
+      const now = Date.now();
+      this.db
+        .prepare('UPDATE sessions SET role_id = ?, updated_at = ? WHERE id = ?')
+        .run(targetRole.id, now, sessionId);
+      session.roleId = targetRole.id;
+      if (session.pmoRole === 'task_overview' && activeGoalId) {
+        this.db
+          .prepare('UPDATE goals SET assigned_role_id = ?, updated_at = ? WHERE id = ?')
+          .run(targetRole.id, now, activeGoalId);
+        const gRow = this.db
+          .prepare('SELECT * FROM goals WHERE id = ?')
+          .get(activeGoalId) as Record<string, unknown> | undefined;
+        if (gRow) {
+          this.broadcast?.({
+            type: 'board:updated',
+            payload: { projectId: project.id, goal: mapGoalRow(gRow) },
+          });
+        }
+      }
+    }
 
     this.db
       .prepare(`UPDATE sessions SET status = 'running', updated_at = ? WHERE id = ?`)
@@ -3599,11 +3995,13 @@ export class PmoOrchestrator {
           project,
           role: targetRole,
           prompt,
+          engineOverride: input.engineOverride,
           modelOverride: input.modelOverride,
           effortOverride: input.effortOverride,
           permissionPreset: 'read_only',
           resumeSessionId: session.externalSessionId,
           useWorktree: false,
+          pinSessionWorkspace: feedback,
           invokedSkills,
         });
         runs.push(res.run);
@@ -3642,10 +4040,12 @@ export class PmoOrchestrator {
           role: targetRole,
           prompt,
           goalId: activeGoalId,
+          engineOverride: input.engineOverride,
           modelOverride: input.modelOverride,
           effortOverride: input.effortOverride,
           permissionPreset: input.permissionPreset,
           resumeSessionId: session.externalSessionId,
+          pinSessionWorkspace: feedback,
           useWorktree: genieWritable,
           invokedSkills,
         });
@@ -3756,10 +4156,12 @@ export class PmoOrchestrator {
           role: targetRole,
           prompt,
           goalId: activeGoalId,
+          engineOverride: input.engineOverride,
           modelOverride: input.modelOverride,
           effortOverride: input.effortOverride,
           permissionPreset: input.permissionPreset,
           resumeSessionId: session.externalSessionId,
+          pinSessionWorkspace: feedback,
           useWorktree: forceTaskWorktree,
           invokedSkills,
         });
@@ -3811,17 +4213,174 @@ export class PmoOrchestrator {
         return { userMessage, assistantMessages, runs };
       }
 
-      // Multi-role orchestration:
-      // 1) Blind-review read-only advisors run in parallel WITHOUT seeing any coordinator draft
+      // Multi-role orchestration & Hierarchical Parent -> Child @Genie Delegation:
       const advisors = externalMentions.filter((r) => r.permission === 'read_only');
       const specialists = externalMentions.filter((r) => r.permission !== 'read_only');
 
+      // Direct hierarchical task delegation (@WritableSpecialist without blind-advisor synthesis):
+      // Sending "@某专才 任务..." in an upper level (Primary Workbench -> Level 2 Branch Task;
+      // Branch Task -> Level 3 Genie Sub-Session) immediately delegates down to the next level,
+      // streams & answers directly inside the child session, and releases the upper level at once.
+      if (advisors.length === 0 && specialists.length > 0) {
+        const parentContextDigest = this.buildCrossEngineSessionHistory(sessionId);
+        for (const specRole of specialists) {
+          let targetGoalId = activeGoalId;
+          let childSess: Session;
+
+          if (targetGoalId) {
+            childSess = this.summonTaskGenie(targetGoalId, specRole.id, session.id);
+            this.db
+              .prepare(
+                `UPDATE goals SET status = 'developing', assigned_role_id = COALESCE(assigned_role_id, ?), updated_at = ? WHERE id = ? AND status = 'not_started'`
+              )
+              .run(specRole.id, Date.now(), targetGoalId);
+            const gRow = this.db
+              .prepare('SELECT * FROM goals WHERE id = ?')
+              .get(targetGoalId) as Record<string, unknown> | undefined;
+            if (gRow) {
+              this.broadcast?.({
+                type: 'board:updated',
+                payload: { projectId: project.id, goal: mapGoalRow(gRow) },
+              });
+            }
+          } else {
+            const strippedTitle =
+              input.content
+                .replace(new RegExp(`@${specRole.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi'), '')
+                .replace(new RegExp(`@${specRole.slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi'), '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 44) || `${specRole.name} 专项任务`;
+            targetGoalId = `goal-${randomUUID().slice(0, 8)}`;
+            const nowTs = Date.now();
+            this.db
+              .prepare(
+                `INSERT INTO goals (
+                  id, project_id, title, description, horizon, status, track, acceptance_mode,
+                  assigned_role_id, sort_order, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'near', 'developing', 'side', 'human', ?, 0, ?, ?)`
+              )
+              .run(targetGoalId, project.id, strippedTitle, input.content, specRole.id, nowTs, nowTs);
+            const gRow = this.db
+              .prepare('SELECT * FROM goals WHERE id = ?')
+              .get(targetGoalId) as Record<string, unknown>;
+            this.broadcast?.({
+              type: 'board:updated',
+              payload: { projectId: project.id, goal: mapGoalRow(gRow) },
+            });
+            childSess = this.ensureTaskOverviewSession(targetGoalId);
+            this.db
+              .prepare('UPDATE sessions SET parent_session_id = ?, spawn_depth = 1, updated_at = ? WHERE id = ?')
+              .run(session.id, nowTs, childSess.id);
+            childSess = this.getSessionOrThrow(childSess.id);
+          }
+
+          this.insertMessage({
+            sessionId: childSess.id,
+            senderType: 'user',
+            content: input.content,
+            mentions: [specRole.slug],
+            metadata: input.attachments?.length ? { attachments: input.attachments } : null,
+          });
+
+          this.db
+            .prepare(`UPDATE sessions SET status = 'running', archived = 0, updated_at = ? WHERE id = ?`)
+            .run(Date.now(), childSess.id);
+          childSess = this.getSessionOrThrow(childSess.id);
+          this.broadcast?.({
+            type: 'session:updated',
+            payload: { session: childSess },
+          });
+
+          this.insertMessage({
+            sessionId,
+            senderType: 'system',
+            content: `↳ 已转交下一层级 **@${specRole.name}** 在子会话中处理并回复`,
+            metadata: {
+              kind: 'child_delegation',
+              childSessionId: childSess.id,
+              roleId: specRole.id,
+              roleName: specRole.name,
+              goalId: targetGoalId,
+            },
+          });
+
+          const specPrompt = [
+            `项目：${project.name} (${project.repoPath})`,
+            `第一性原理：\n${project.firstPrinciples}`,
+            parentContextDigest ? `[上一层级（${session.title}）上下文背景摘要]\n${parentContextDigest}` : '',
+            `由上一层级指派给你的明确任务：\n${promptInput.content}`,
+            '请直接在当前子会话中完成执行并给出清晰完整的回复。',
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+
+          const targetChild = childSess;
+          const childGoalId = targetGoalId;
+          void (async () => {
+            try {
+              const liveChild = this.getSessionOrThrow(targetChild.id);
+              const res = await this.dispatchRoleTask({
+                session: liveChild,
+                project,
+                role: specRole,
+                prompt: specPrompt,
+                goalId: childGoalId,
+                permissionPreset: input.permissionPreset,
+                resumeSessionId: liveChild.externalSessionId,
+                useWorktree: specRole.permission === 'worktree_write',
+                streamToChat: true,
+                invokedSkills,
+              });
+              if (this.disposed) return;
+              this.saveRoleReplyMessage({
+                sessionId: targetChild.id,
+                roleId: specRole.id,
+                content: res.finalText,
+                collapsedTrace: res.trace,
+                metadata: {
+                  kind: 'specialist_handoff',
+                  parentSessionId: sessionId,
+                  degradedNotice: res.degradedNotice,
+                },
+              });
+            } catch (err) {
+              if (this.disposed) return;
+              const errMsg = err instanceof Error ? err.message : String(err);
+              if (!/aborted|interrupted/i.test(errMsg)) {
+                this.insertMessage({
+                  sessionId: targetChild.id,
+                  senderType: 'system',
+                  content: `⚠️ 本轮执行失败：${errMsg}`,
+                  metadata: { kind: 'chat_error', roleId: specRole.id },
+                });
+              }
+            } finally {
+              if (!this.disposed) {
+                this.db
+                  .prepare(`UPDATE sessions SET status = 'idle', updated_at = ? WHERE id = ?`)
+                  .run(Date.now(), targetChild.id);
+                this.broadcast?.({
+                  type: 'session:updated',
+                  payload: { session: this.getSessionOrThrow(targetChild.id) },
+                });
+              }
+            }
+          })();
+        }
+
+        return { userMessage, assistantMessages, runs };
+      }
+
+      // 1) Blind-review read-only advisors run in parallel WITHOUT seeing any coordinator draft
       const handoffNotes: string[] = [];
 
       if (advisors.length > 0) {
         const advisorPromises = advisors.map(async (adv) => {
           const childSess =
-            activeGoalId && !adv.isCoordinator ? this.summonTaskGenie(activeGoalId, adv.id) : null;
+            activeGoalId && !adv.isCoordinator
+              ? this.summonTaskGenie(activeGoalId, adv.id, session.id)
+              : null;
           if (childSess) {
             this.insertMessage({
               sessionId: childSess.id,
@@ -3829,24 +4388,44 @@ export class PmoOrchestrator {
               content: promptInput.content,
               mentions: [adv.slug],
             });
+            this.db
+              .prepare(`UPDATE sessions SET status = 'running', updated_at = ? WHERE id = ?`)
+              .run(Date.now(), childSess.id);
+            this.broadcast?.({
+              type: 'session:updated',
+              payload: { session: this.getSessionOrThrow(childSess.id) },
+            });
           }
           const blindPrompt = buildBlindAdvisorPrompt(project, promptInput.content);
-          const res = await this.dispatchRoleTask({
-            session,
-            project,
-            role: adv,
-            prompt: blindPrompt,
-            goalId: activeGoalId,
-            resumeSessionId: childSess?.externalSessionId,
-            externalSessionTargetId: childSess?.id,
-            useWorktree: false,
-            streamToChat: false,
-            invokedSkills,
-          });
-          runs.push(res.run);
-          if (childSess) {
-            this.saveRoleReplyMessage({
-              sessionId: childSess.id,
+          try {
+            const execSession = childSess ? this.getSessionOrThrow(childSess.id) : session;
+            const res = await this.dispatchRoleTask({
+              session: execSession,
+              project,
+              role: adv,
+              prompt: blindPrompt,
+              goalId: activeGoalId,
+              resumeSessionId: childSess?.externalSessionId,
+              externalSessionTargetId: childSess?.id,
+              useWorktree: false,
+              streamToChat: Boolean(childSess),
+              invokedSkills,
+            });
+            runs.push(res.run);
+            if (childSess) {
+              this.saveRoleReplyMessage({
+                sessionId: childSess.id,
+                roleId: adv.id,
+                content: res.finalText,
+                collapsedTrace: res.trace,
+                metadata: {
+                  kind: 'blind_review_handoff',
+                  degradedNotice: res.degradedNotice,
+                },
+              });
+            }
+            const savedAdv = this.saveRoleReplyMessage({
+              sessionId,
               roleId: adv.id,
               content: res.finalText,
               collapsedTrace: res.trace,
@@ -3855,28 +4434,28 @@ export class PmoOrchestrator {
                 degradedNotice: res.degradedNotice,
               },
             });
+            if (savedAdv) assistantMessages.push(savedAdv);
+            handoffNotes.push(`【${adv.name} 独立意见】\n${res.handoffSummary}`);
+          } finally {
+            if (childSess && !this.disposed) {
+              this.db
+                .prepare(`UPDATE sessions SET status = 'idle', updated_at = ? WHERE id = ?`)
+                .run(Date.now(), childSess.id);
+              this.broadcast?.({
+                type: 'session:updated',
+                payload: { session: this.getSessionOrThrow(childSess.id) },
+              });
+            }
           }
-          const savedAdv = this.saveRoleReplyMessage({
-            sessionId,
-            roleId: adv.id,
-            content: res.finalText,
-            collapsedTrace: res.trace,
-            metadata: {
-              kind: 'blind_review_handoff',
-              degradedNotice: res.degradedNotice,
-            },
-          });
-          if (savedAdv) assistantMessages.push(savedAdv);
-          handoffNotes.push(`【${adv.name} 独立意见】\n${res.handoffSummary}`);
         });
         await Promise.all(advisorPromises);
       }
 
-      // 2) Dispatch writable specialists sequentially in isolated Git Worktree
+      // 2) Dispatch writable specialists sequentially in isolated Git Worktree (when paired with advisors)
       for (const specRole of specialists) {
         const childSess =
           activeGoalId && !specRole.isCoordinator
-            ? this.summonTaskGenie(activeGoalId, specRole.id)
+            ? this.summonTaskGenie(activeGoalId, specRole.id, session.id)
             : null;
         if (childSess) {
           this.insertMessage({
@@ -3884,6 +4463,13 @@ export class PmoOrchestrator {
             senderType: 'user',
             content: promptInput.content,
             mentions: [specRole.slug],
+          });
+          this.db
+            .prepare(`UPDATE sessions SET status = 'running', updated_at = ? WHERE id = ?`)
+            .run(Date.now(), childSess.id);
+          this.broadcast?.({
+            type: 'session:updated',
+            payload: { session: this.getSessionOrThrow(childSess.id) },
           });
         }
         if (activeGoalId) {
@@ -3904,23 +4490,36 @@ export class PmoOrchestrator {
           .filter(Boolean)
           .join('\n\n');
 
-        const res = await this.dispatchRoleTask({
-          session,
-          project,
-          role: specRole,
-          prompt: specPrompt,
-          goalId: activeGoalId,
-          permissionPreset: input.permissionPreset,
-          resumeSessionId: childSess?.externalSessionId,
-          externalSessionTargetId: childSess?.id,
-          useWorktree: true,
-          streamToChat: false,
-          invokedSkills,
-        });
-        runs.push(res.run);
-        if (childSess) {
-          this.saveRoleReplyMessage({
-            sessionId: childSess.id,
+        try {
+          const execSession = childSess ? this.getSessionOrThrow(childSess.id) : session;
+          const res = await this.dispatchRoleTask({
+            session: execSession,
+            project,
+            role: specRole,
+            prompt: specPrompt,
+            goalId: activeGoalId,
+            permissionPreset: input.permissionPreset,
+            resumeSessionId: childSess?.externalSessionId,
+            externalSessionTargetId: childSess?.id,
+            useWorktree: true,
+            streamToChat: Boolean(childSess),
+            invokedSkills,
+          });
+          runs.push(res.run);
+          if (childSess) {
+            this.saveRoleReplyMessage({
+              sessionId: childSess.id,
+              roleId: specRole.id,
+              content: res.finalText,
+              collapsedTrace: res.trace,
+              metadata: {
+                kind: 'specialist_handoff',
+                degradedNotice: res.degradedNotice,
+              },
+            });
+          }
+          const savedSpec = this.saveRoleReplyMessage({
+            sessionId,
             roleId: specRole.id,
             content: res.finalText,
             collapsedTrace: res.trace,
@@ -3929,19 +4528,19 @@ export class PmoOrchestrator {
               degradedNotice: res.degradedNotice,
             },
           });
+          if (savedSpec) assistantMessages.push(savedSpec);
+          handoffNotes.push(`【${specRole.name} 隔离工作树回执】\n${res.handoffSummary}`);
+        } finally {
+          if (childSess && !this.disposed) {
+            this.db
+              .prepare(`UPDATE sessions SET status = 'idle', updated_at = ? WHERE id = ?`)
+              .run(Date.now(), childSess.id);
+            this.broadcast?.({
+              type: 'session:updated',
+              payload: { session: this.getSessionOrThrow(childSess.id) },
+            });
+          }
         }
-        const savedSpec = this.saveRoleReplyMessage({
-          sessionId,
-          roleId: specRole.id,
-          content: res.finalText,
-          collapsedTrace: res.trace,
-          metadata: {
-            kind: 'specialist_handoff',
-            degradedNotice: res.degradedNotice,
-          },
-        });
-        if (savedSpec) assistantMessages.push(savedSpec);
-        handoffNotes.push(`【${specRole.name} 隔离工作树回执】\n${res.handoffSummary}`);
       }
 
       // 3) Coordinator synthesizes blind opinions + specialist handoffs into human-readable summary
@@ -3961,6 +4560,7 @@ export class PmoOrchestrator {
         role: coordinator,
         prompt: synthesisPrompt,
         goalId: activeGoalId,
+        engineOverride: input.engineOverride,
         modelOverride: input.modelOverride,
         effortOverride: input.effortOverride,
         resumeSessionId: session.externalSessionId,
@@ -3983,7 +4583,7 @@ export class PmoOrchestrator {
       return { userMessage, assistantMessages, runs };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      if (!/aborted/i.test(errMsg)) {
+      if (!/aborted|interrupted/i.test(errMsg)) {
         this.insertMessage({
           sessionId,
           senderType: 'system',

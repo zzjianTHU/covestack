@@ -103,22 +103,26 @@ export const SkillsView: React.FC = () => {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--cw-border)] px-7 py-4">
-        <div className="flex items-baseline gap-2.5">
-          <h1 className="text-base font-semibold tracking-tight">技能库</h1>
-          <span className="text-xs text-[var(--cw-text-muted)]">{skills.length} 项已发现</span>
-          <span className="hidden text-xs text-[var(--cw-text-faint)] sm:inline">
-            · 自动扫描 ~/.agents / ~/.codex / ~/.claude / ~/.gemini 与项目本地目录（渐进式按需注入）
-          </span>
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--cw-border)] px-8 py-4">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline gap-2">
+            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">
+              技能库
+            </h1>
+            <span className="text-xs text-[var(--cw-text-faint)]">{skills.length} 项</span>
+          </div>
+          <p className="mt-0.5 text-xs leading-relaxed text-[var(--cw-text-muted)]">
+            自动扫描 ~/.agents / ~/.codex / ~/.claude / ~/.gemini 与项目本地目录（按需渐进注入）
+          </p>
         </div>
         <button
           type="button"
           onClick={() => void handleRescan()}
           disabled={scanning}
-          className="flex items-center gap-1.5 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)] disabled:opacity-50"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-1.5 text-xs font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)] disabled:cursor-wait disabled:text-[var(--cw-text-muted)]"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
-          重新扫描
+          <RefreshCw className={`h-3.5 w-3.5 text-[var(--cw-text-muted)] ${scanning ? 'animate-spin' : ''}`} />
+          <span>重新扫描</span>
         </button>
       </header>
 
@@ -128,7 +132,7 @@ export const SkillsView: React.FC = () => {
           <section className="cw-glass rounded-2xl p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-medium text-[var(--cw-text)]">
-                <FolderOpen className="h-4 w-4 text-blue-400" />
+                <FolderOpen className="h-4 w-4 text-[var(--cw-text-muted)]" />
                 <span>当前项目规则文件</span>
                 {activeProject && (
                   <span className="font-mono text-[11px] text-[var(--cw-text-faint)]">
@@ -155,7 +159,7 @@ export const SkillsView: React.FC = () => {
                     onClick={() => void openSkillOrRule(rf.name, rf.filePath)}
                     className="flex items-center gap-2 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface)] px-3 py-2 text-left text-xs transition hover:border-[var(--cw-border-strong)] hover:bg-[var(--cw-surface-hover)]"
                   >
-                    <FileCode2 className="h-3.5 w-3.5 text-indigo-400" />
+                    <FileCode2 className="h-3.5 w-3.5 text-[var(--cw-text-muted)]" />
                     <span className="font-mono font-medium">{rf.name}</span>
                     <span className="text-[10.5px] text-[var(--cw-text-faint)]">
                       {Math.max(1, Math.round(rf.sizeBytes / 1024))} KB
@@ -266,14 +270,14 @@ export const SkillsView: React.FC = () => {
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <div className="flex items-center gap-2">
                         {section.isBaseSection ? (
-                          <Globe className="h-4 w-4 text-emerald-400" />
+                          <Globe className="h-4 w-4 text-emerald-500" />
                         ) : (
-                          <Sparkles className="h-4 w-4 text-amber-400" />
+                          <Sparkles className="h-4 w-4 text-[var(--cw-text-muted)]" />
                         )}
                         <h2 className="text-xs font-semibold text-[var(--cw-text)]">
                           {section.title}
                         </h2>
-                        <span className="rounded-full bg-[var(--cw-surface-strong)] px-2 py-0.5 text-[10.5px] text-[var(--cw-text-muted)]">
+                        <span className="rounded-full bg-[var(--cw-card-soft)] px-2 py-0.5 text-[10.5px] text-[var(--cw-text-muted)]">
                           {section.items.length}
                         </span>
                       </div>

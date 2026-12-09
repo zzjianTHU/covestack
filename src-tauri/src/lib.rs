@@ -41,6 +41,11 @@ fn find_daemon_entry() -> Option<PathBuf> {
 }
 
 fn find_node_binary() -> String {
+    if let Some(path) = option_env!("COVE_DESKTOP_NODE") {
+        if PathBuf::from(path).is_file() {
+            return path.to_owned();
+        }
+    }
     if let Ok(home) = std::env::var("HOME") {
         let nvm_dir = PathBuf::from(&home).join(".nvm/versions/node");
         if let Ok(entries) = std::fs::read_dir(nvm_dir) {

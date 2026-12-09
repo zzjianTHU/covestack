@@ -5,12 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsup src/index.ts src/mcp/server.ts --format esm --out-dir dist --external better-sqlite3 --no-splitting --clean",
+    "build": "tsup src/index.ts src/mcp/server.ts --format esm --out-dir dist --external better-sqlite3 --no-splitting --clean && cp src/workers/remote-runner.py dist/remote-runner.py",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@coveworker/relay": "*",
     "@coveworker/shared": "*",
     "@modelcontextprotocol/sdk": "^1.4.0",
     "better-sqlite3": "^11.7.0",

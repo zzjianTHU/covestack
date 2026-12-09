@@ -8,6 +8,10 @@ import type {
 } from '@coveworker/shared';
 
 export interface WorkerTaskSpec {
+  baseCommitSha?: string;
+  treeId?: string;
+  persistentTree?: boolean;
+  localTreePath?: string;
   runId: string;
   sessionId: string;
   projectId: string;
@@ -19,6 +23,7 @@ export interface WorkerTaskSpec {
   effort?: string;
   permission: RolePermission;
   permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
+  allowMcpOrchestration?: boolean;
   cwd: string;
   prompt: string;
   systemPrompt?: string;
@@ -26,9 +31,12 @@ export interface WorkerTaskSpec {
   mcpConfigPath?: string | null;
   mcpHttpUrl?: string | null;
   mcpEnv?: Record<string, string>;
+  lane?: 'interactive' | 'background';
 }
 
 export interface WorkerTaskHooks {
+  onQueued?: () => void;
+  onStart?: () => void;
   onHeartbeat: () => void;
   onTextDelta: (delta: string) => void;
   onTraceStep: (step: TraceStep) => void;
@@ -38,6 +46,7 @@ export interface WorkerTaskHooks {
 }
 
 export interface WorkerTaskResult {
+  headCommitSha?: string;
   finalText: string;
   handoffSummary: string;
   inputTokens: number;

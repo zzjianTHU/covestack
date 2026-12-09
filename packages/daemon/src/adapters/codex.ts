@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { getDaemonPaths } from '../config.js';
+import { resolveModelProfile } from './model-capabilities.js';
 import {
   detectRateLimitMessage,
   resolveBinary,
@@ -77,6 +80,9 @@ export function buildCodexExecArgs(
         'notify=[]',
         '-c',
         `sandbox_mode="${sandboxMode}"`,
+        ...(sandboxMode === 'workspace-write'
+          ? ['-c', 'sandbox_workspace_write.network_access=true']
+          : []),
       ]
     : [
         'exec',
@@ -88,19 +94,30 @@ export function buildCodexExecArgs(
         '--skip-git-repo-check',
         '-c',
         'notify=[]',
+        ...(sandboxMode === 'workspace-write'
+          ? ['-c', 'sandbox_workspace_write.network_access=true']
+          : []),
       ];
   const model = options.model || options.engine.defaultModel;
   if (model && model !== 'default') {
     args.push('-m', model);
   }
-  const effort = options.effort || options.engine.defaultEffort;
-  if (effort) {
-    args.push('-c', `model_reasoning_effort="${effort}"`);
+  const { effort } = resolveModelProfile(options.engine, model, options.effort);
+  if (effort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort));
+
+  if (!isResume) {
+    const uploadsDir = path.join(getDaemonPaths().dataDir, 'uploads');
+    if (fs.existsSync(uploadsDir) && path.resolve(uploadsDir) !== path.resolve(options.cwd)) {
+      args.push('--add-dir', uploadsDir);
+    }
   }
   if (options.mcpHttpUrl) {
     args.push('-c', `mcp_servers.coveworker.url=${JSON.stringify(options.mcpHttpUrl)}`);
     args.push('-c', 'mcp_servers.coveworker.enabled=true');
     args.push('-c', 'mcp_servers.coveworker.default_tools_approval_mode="approve"');
+  }
+  if (options.extraCliFlags && options.extraCliFlags.length > 0) {
+    args.push(...options.extraCliFlags);
   }
   if (resumeSessionId) {
     args.push(resumeSessionId);
@@ -199,8 +216,12 @@ export class CodexAdapter implements CliAdapter {
         status: 'signedout',
         binaryPath: bin,
         version,
-        message: 'Codex CLI 已找到，但尚未登录',
-        fixHint: `运行 ${bin} login 完成 ChatGPT 或 API 授权`,
+        message: engine.envVars?.COVE_PROFILE_DIR
+          ? '独立订阅分身尚未登录账号'
+          : 'Codex CLI 已找到，但尚未登录',
+        fixHint: engine.envVars?.COVE_LOGIN_CMD
+          ? `在终端运行：${engine.envVars.COVE_LOGIN_CMD}`
+          : `运行 ${bin} login 完成 ChatGPT 或 API 授权`,
       };
     }
 
@@ -399,7 +420,7 @@ export class CodexAdapter implements CliAdapter {
       options.resumeSessionId &&
       attempt.code !== 0 &&
       !attempt.accumulated &&
-      /(not found|no recorded session|session.*invalid|thread.*missing)/i.test(
+      /(not found|no rollout found|thread\/resume failed|no recorded session|session.*invalid|thread.*missing)/i.test(
         attempt.errorLines.join('\n')
       )
     ) {

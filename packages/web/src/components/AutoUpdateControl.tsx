@@ -1,42 +1,31 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertCircle,
   ArrowUpCircle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  GitBranch,
+  Check,
   Loader2,
   RefreshCw,
-  Terminal,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type { AppUpdateStep } from '@coveworker/shared';
 import { useCoveStore } from '../store/useCoveStore';
-
-const CHECK_INTERVAL_OPTIONS = [
-  { label: '1分钟', ms: 60_000 },
-  { label: '5分钟', ms: 300_000 },
-  { label: '15分钟', ms: 900_000 },
-  { label: '30分钟', ms: 1_800_000 },
-];
+import { CoveStackLogo } from './ui/CoveStackLogo';
 
 const PIPELINE_STEPS: { key: AppUpdateStep; label: string }[] = [
-  { key: 'fetching', label: '拉取远端更新' },
-  { key: 'stashing', label: '暂存本地改动' },
-  { key: 'pulling', label: '合并最新代码' },
-  { key: 'installing', label: '更新项目依赖' },
-  { key: 'building', label: '重新编译构建' },
-  { key: 'unstashing', label: '恢复本地改动' },
-  { key: 'restarting', label: '重启服务并刷新' },
+  { key: 'fetching', label: '获取更新包' },
+  { key: 'stashing', label: '保护本地未提交文件' },
+  { key: 'pulling', label: '同步最新代码' },
+  { key: 'installing', label: '同步依赖环境' },
+  { key: 'building', label: '编译应用组件' },
+  { key: 'unstashing', label: '恢复本地文件' },
+  { key: 'restarting', label: '重启并完成升级' },
 ];
 
 function formatRelativeTime(input: number | string | null | undefined): string {
-  if (!input) return '—';
+  if (!input) return '尚未检查';
   const ts = typeof input === 'number' ? input : Date.parse(input);
-  if (!Number.isFinite(ts)) return '—';
+  if (!Number.isFinite(ts)) return '刚刚';
   const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
   if (diffSec < 60) return '刚刚';
   const diffMin = Math.floor(diffSec / 60);
@@ -47,7 +36,44 @@ function formatRelativeTime(input: number | string | null | undefined): string {
   return `${diffDay} 天前`;
 }
 
-export const AutoUpdateControl: React.FC = () => {
+function humanizeUpdateError(raw: string | null | undefined): string {
+  if (!raw) return '暂时无法连接更新服务，请稍后重试';
+  if (/503|502|504|timed out|timeout|CONNECT tunnel|unable to access|Could not resolve|network/i.test(raw)) {
+    return '连接 GitHub 超时或网络代理波动，稍后会自动重试，也可手动点击「检查更新」';
+  }
+  if (/Authentication failed|Permission denied|401|403/i.test(raw)) {
+    return 'GitHub 访问凭证未授权或已过期，请先在本机完成 Git 登录授权';
+  }
+  if (/conflict|merge/i.test(raw)) {
+    return '本地存在未合并的代码改动，请先保存或提交本地修改后再升级';
+  }
+  return '本次检查未完成，请稍后点击「检查更新」重试';
+}
+
+const AppleSwitch: React.FC<{
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+}> = ({ checked, disabled, onChange }) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    disabled={disabled}
+    onClick={() => onChange(!checked)}
+    className={`relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+      checked ? 'bg-[var(--cw-text)]' : 'bg-zinc-400/35'
+    }`}
+  >
+    <span
+      className={`inline-block h-4 w-4 transform rounded-full bg-[var(--cw-bg)] shadow transition-transform ${
+        checked ? 'translate-x-5' : 'translate-x-1'
+      }`}
+    />
+  </button>
+);
+
+export const AutoUpdateControl: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const {
     appUpdate,
     daemonOnline,
@@ -57,8 +83,7 @@ export const AutoUpdateControl: React.FC = () => {
   } = useCoveStore();
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [autoStash, setAutoStash] = useState(false);
-  const [showLogs, setShowLogs] = useState(false);
+  const [autoStash, setAutoStash] = useState(true);
 
   const phase = appUpdate?.phase ?? 'idle';
   const isChecking = phase === 'checking';
@@ -80,7 +105,7 @@ export const AutoUpdateControl: React.FC = () => {
     e.stopPropagation();
     setModalOpen(true);
     if (!dirtyWorkingTree && aheadCount === 0 && !isUpdating) {
-      void applyAppUpdate(false);
+      void applyAppUpdate(true);
     }
   };
 
@@ -88,88 +113,96 @@ export const AutoUpdateControl: React.FC = () => {
     ? PIPELINE_STEPS.findIndex((s) => s.key === appUpdate.step)
     : -1;
 
+  const versionText = `v${appUpdate?.currentVersion || '0.1.0'}`;
+
   return (
     <>
-      <div className="mx-2.5 mb-1.5">
-        {isUpdating ? (
-          <button
-            type="button"
-            onClick={() => setModalOpen(true)}
-            className="flex w-full items-center justify-between rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs text-sky-400 transition hover:bg-sky-500/15"
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-              <span className="truncate font-medium">
-                {appUpdate?.stepLabel || '正在更新…'}
-              </span>
-            </span>
-            <span className="ml-2 shrink-0 text-[10px] opacity-80">进度</span>
-          </button>
-        ) : hasUpdate ? (
-          <div
-            onClick={() => setModalOpen(true)}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                setModalOpen(true);
-              }
-            }}
-            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-2 text-xs transition hover:bg-emerald-500/15"
-          >
-            <span className="flex min-w-0 items-center gap-1.5 text-emerald-400">
-              <span className="relative flex h-2 w-2 shrink-0">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
-              </span>
-              <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate font-medium">发现新版本</span>
-              <span className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] leading-none text-emerald-300">
-                +{appUpdate?.behindCount ?? 1}
-              </span>
-            </span>
+      {compact ? (
+        <button
+          type="button"
+          onClick={() => setModalOpen(true)}
+          title={
+            isUpdating
+              ? appUpdate?.stepLabel || '正在更新版本…'
+              : hasUpdate
+                ? `发现新版本，点击升级 (${versionText})`
+                : `软件更新 (${daemonOnline ? versionText : '离线'})`
+          }
+          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition ${
+            hasUpdate
+              ? 'bg-emerald-500/12 text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-400'
+              : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
+          }`}
+        >
+          {isUpdating || isChecking ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : hasUpdate ? (
+            <ArrowUpCircle className="h-4 w-4" />
+          ) : (
+            <RefreshCw className="h-3.5 w-3.5" />
+          )}
+        </button>
+      ) : (
+        <div className="mx-2.5 mb-1">
+          {isUpdating ? (
             <button
               type="button"
-              onClick={handleQuickApply}
-              className="shrink-0 rounded-full bg-emerald-500 px-2.5 py-1 text-[10.5px] font-semibold text-slate-950 shadow-sm transition hover:bg-emerald-400"
+              onClick={() => setModalOpen(true)}
+              className="flex w-full items-center justify-between rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-2 text-xs text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)]"
             >
-              一键更新
+              <span className="flex min-w-0 items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--cw-text-muted)]" />
+                <span className="truncate font-medium">
+                  {appUpdate?.stepLabel || '正在更新版本…'}
+                </span>
+              </span>
+              <span className="ml-2 shrink-0 text-[10.5px] text-[var(--cw-text-muted)]">查看</span>
             </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setModalOpen(true)}
-            title="检测 GitHub 仓库更新并一键升级"
-            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-          >
-            <span className="flex items-center gap-2">
-              {isChecking ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
-              ) : isError ? (
-                <AlertCircle className="h-3.5 w-3.5 text-amber-400" />
-              ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
-              )}
-              <span>{isChecking ? '检测更新中…' : '自动更新'}</span>
-            </span>
-            <span className="max-w-[116px] truncate font-mono text-[10px] opacity-65">
-              {isError
-                ? '检测失败'
-                : !isSupported
-                  ? '不可用'
-                  : appUpdate?.localShortCommit
-                    ? `v${appUpdate.currentVersion} · ${appUpdate.localShortCommit}`
-                    : appUpdate?.currentVersion
-                      ? `v${appUpdate.currentVersion}`
-                      : daemonOnline
-                        ? '待检测'
-                        : '离线'}
-            </span>
-          </button>
-        )}
-      </div>
+          ) : hasUpdate ? (
+            <div
+              onClick={() => setModalOpen(true)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setModalOpen(true);
+                }
+              }}
+              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-2 text-xs transition hover:bg-[var(--cw-surface-hover)]"
+            >
+              <span className="flex min-w-0 items-center gap-2 font-medium text-[var(--cw-text)]">
+                <ArrowUpCircle className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="truncate">发现新版本</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleQuickApply}
+                className="shrink-0 rounded-lg bg-[var(--cw-text)] px-2.5 py-1 text-[11px] font-medium text-[var(--cw-bg)] transition hover:opacity-90"
+              >
+                更新
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setModalOpen(true)}
+              title="查看当前版本与自动更新设置"
+              className="flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-xs text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+            >
+              <span className="flex items-center gap-2">
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[var(--cw-text-muted)] ${isChecking ? 'animate-spin' : ''}`}
+                />
+                <span>{isChecking ? '检查更新中' : '软件更新'}</span>
+              </span>
+              <span className="text-[11px] text-[var(--cw-text-faint)]">
+                {daemonOnline ? versionText : '离线'}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
 
       {modalOpen &&
         createPortal(
@@ -177,357 +210,192 @@ export const AutoUpdateControl: React.FC = () => {
             onClick={(e) => {
               if (e.target === e.currentTarget) setModalOpen(false);
             }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
           >
-            <div className="cw-popover cw-modal-pop flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl">
-              {/* Header */}
+            <div className="cw-popover cw-modal-pop flex w-full max-w-md flex-col overflow-hidden rounded-2xl">
+              {/* Minimalist Apple Header */}
               <div className="flex items-center justify-between border-b border-[var(--cw-border)] px-5 py-3.5">
-                <div className="flex items-center gap-2.5">
-                  <ArrowUpCircle className="h-4 w-4 text-emerald-400" />
-                  <h3 className="text-sm font-semibold">自动更新</h3>
-                  {appUpdate?.repoSlug && appUpdate.repoUrl ? (
-                    <a
-                      href={appUpdate.repoUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-full bg-[var(--cw-surface-hover)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--cw-text-muted)] transition hover:text-[var(--cw-text)]"
-                    >
-                      <span>{appUpdate.repoSlug}</span>
-                      <ExternalLink className="h-2.5 w-2.5" />
-                    </a>
-                  ) : null}
-                </div>
+                <h3 className="text-[14px] font-semibold tracking-tight text-[var(--cw-text)]">
+                  软件更新
+                </h3>
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="rounded-full p-1 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                  className="rounded-full p-1 text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              {/* Body */}
-              <div className="space-y-3.5 overflow-y-auto px-5 py-4 text-xs">
-                {/* Version & Commit Summary */}
-                <div className="cw-soft-card border border-[var(--cw-border)] p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--cw-surface-hover)] px-2 py-0.5 font-mono text-[11px] text-[var(--cw-text)]">
-                        <GitBranch className="h-3 w-3 text-sky-400" />
-                        <span>{appUpdate?.branch || 'main'}</span>
-                      </span>
-                      <span className="font-mono text-[11px] text-[var(--cw-text-muted)]">
-                        v{appUpdate?.currentVersion || '0.1.0'}
-                      </span>
+              {/* Clean macOS System Settings Body */}
+              <div className="space-y-3.5 px-5 py-4 text-xs">
+                {/* Hero App Version Card */}
+                <div className="flex items-center justify-between gap-3.5 rounded-2xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)] p-4">
+                  <div className="flex min-w-0 items-center gap-3.5">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--cw-border)] bg-[var(--cw-surface)] shadow-xs">
+                      <CoveStackLogo size={26} className="text-[var(--cw-text)]" />
                     </div>
-                    {phase === 'up_to_date' && (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>已是最新</span>
-                      </span>
-                    )}
-                    {phase === 'available' && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
-                        领先 {appUpdate?.behindCount} 个提交
-                      </span>
-                    )}
-                    {phase === 'updated' && (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>更新完成</span>
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div className="rounded-xl bg-[var(--cw-bg)]/45 px-3 py-2">
-                      <div className="text-[10px] text-[var(--cw-text-faint)]">当前本地版本</div>
-                      <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11.5px] font-medium text-[var(--cw-text)]">
-                        <span>{appUpdate?.localShortCommit || '—'}</span>
-                        {appUpdate?.localCommitDate && (
-                          <span className="font-sans text-[10px] font-normal text-[var(--cw-text-faint)]">
-                            · {formatRelativeTime(appUpdate.localCommitDate)}
-                          </span>
-                        )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[14px] font-semibold tracking-tight text-[var(--cw-text)]">
+                          CoveStack
+                        </span>
+                        <span className="rounded-md bg-[var(--cw-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--cw-text-muted)] ring-1 ring-[var(--cw-border)]">
+                          {versionText}
+                        </span>
                       </div>
-                      {appUpdate?.localCommitSubject && (
-                        <div className="mt-0.5 truncate text-[11px] text-[var(--cw-text-muted)]">
-                          {appUpdate.localCommitSubject}
-                        </div>
+                      <p className="mt-1 text-[12px] text-[var(--cw-text-muted)]">
+                        {isUpdating
+                          ? appUpdate?.stepLabel || '正在升级至最新版本…'
+                          : isChecking
+                            ? '正在连接服务器检查新版本…'
+                            : hasUpdate
+                              ? `发现新版本（共 ${appUpdate?.behindCount ?? 1} 项更新可安装）`
+                              : !isSupported
+                                ? '当前运行模式暂不支持在线更新'
+                                : 'CoveStack 当前已是最新版本'}
+                      </p>
+                      {!isUpdating && !isChecking && appUpdate?.lastCheckedAt && (
+                        <p className="mt-0.5 text-[11px] text-[var(--cw-text-faint)]">
+                          上次检查：{formatRelativeTime(appUpdate.lastCheckedAt)}
+                        </p>
                       )}
                     </div>
-
-                    <div className="rounded-xl bg-[var(--cw-bg)]/45 px-3 py-2">
-                      <div className="flex items-center justify-between text-[10px] text-[var(--cw-text-faint)]">
-                        <span>GitHub 远端最新</span>
-                        {appUpdate?.compareUrl && (
-                          <a
-                            href={appUpdate.compareUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-0.5 text-sky-400 hover:underline"
-                          >
-                            <span>查看 Diff</span>
-                            <ExternalLink className="h-2.5 w-2.5" />
-                          </a>
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11.5px] font-medium text-[var(--cw-text)]">
-                        <span>{appUpdate?.remoteShortCommit || '未检测'}</span>
-                        {appUpdate?.remoteCommitDate && (
-                          <span className="font-sans text-[10px] font-normal text-[var(--cw-text-faint)]">
-                            · {formatRelativeTime(appUpdate.remoteCommitDate)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 truncate text-[11px] text-[var(--cw-text-muted)]">
-                        {appUpdate?.remoteCommitSubject || '点击下方「立即检测」同步远端状态'}
-                      </div>
-                    </div>
                   </div>
+
+                  {!isUpdating && (
+                    hasUpdate ? (
+                      <button
+                        type="button"
+                        disabled={!canOneClickApply}
+                        onClick={() => void applyAppUpdate(autoStash)}
+                        className="shrink-0 rounded-xl bg-[var(--cw-text)] px-3.5 py-2 text-xs font-medium text-[var(--cw-bg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        立即更新
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isChecking || !isSupported}
+                        onClick={() => void checkForUpdates(false)}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-2 text-xs font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)] disabled:cursor-wait disabled:text-[var(--cw-text-muted)]"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 text-[var(--cw-text-muted)] ${isChecking ? 'animate-spin' : ''}`}
+                        />
+                        <span>{isChecking ? '检查中' : '检查更新'}</span>
+                      </button>
+                    )
+                  )}
                 </div>
 
-                {/* Live Progress Pipeline */}
+                {/* Updating Step Progress */}
                 {isUpdating && (
-                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5">
-                    <div className="flex items-center gap-2 font-medium text-sky-300">
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>{appUpdate?.stepLabel || '正在执行自动更新…'}</span>
-                    </div>
-                    <div className="mt-2.5 space-y-1.5">
-                      {PIPELINE_STEPS.filter((s) => {
-                        if (s.key === 'stashing' || s.key === 'unstashing') {
-                          return dirtyWorkingTree || appUpdate?.step === s.key;
-                        }
-                        if (s.key === 'installing') {
-                          return appUpdate?.needsInstall || appUpdate?.step === 'installing';
-                        }
-                        return true;
-                      }).map((s) => {
-                        const idx = PIPELINE_STEPS.findIndex((x) => x.key === s.key);
-                        const isDone = activeStepIndex > idx;
-                        const isActive = activeStepIndex === idx;
-                        return (
-                          <div
-                            key={s.key}
-                            className={`flex items-center gap-2 text-[11px] ${
-                              isActive
-                                ? 'font-medium text-sky-300'
-                                : isDone
-                                  ? 'text-emerald-400'
-                                  : 'text-[var(--cw-text-faint)]'
-                            }`}
-                          >
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${
-                                isActive
-                                  ? 'animate-pulse bg-sky-400'
-                                  : isDone
-                                    ? 'bg-emerald-400'
-                                    : 'bg-[var(--cw-border-strong)]'
-                              }`}
-                            />
-                            <span>{s.label}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
+                  <div className="space-y-2 rounded-2xl border border-[var(--cw-border)] bg-[var(--cw-surface)] p-4">
+                    {PIPELINE_STEPS.filter((s) => {
+                      if (s.key === 'stashing' || s.key === 'unstashing') {
+                        return dirtyWorkingTree || appUpdate?.step === s.key;
+                      }
+                      if (s.key === 'installing') {
+                        return appUpdate?.needsInstall || appUpdate?.step === 'installing';
+                      }
+                      return true;
+                    }).map((s) => {
+                      const idx = PIPELINE_STEPS.findIndex((x) => x.key === s.key);
+                      const isDone = activeStepIndex > idx;
+                      const isActive = activeStepIndex === idx;
+                      return (
+                        <div
+                          key={s.key}
+                          className={`flex items-center justify-between text-[12px] ${
+                            isActive
+                              ? 'font-medium text-[var(--cw-text)]'
+                              : isDone
+                                ? 'text-[var(--cw-text-muted)]'
+                                : 'text-[var(--cw-text-faint)]'
+                          }`}
+                        >
+                          <span>{s.label}</span>
+                          {isDone ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          ) : isActive ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--cw-text)]" />
+                          ) : null}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 
-                {/* Pending Commits */}
-                {appUpdate && appUpdate.pendingCommits.length > 0 && (
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--cw-text-muted)]">
-                      <span>待更新提交（最近 {appUpdate.pendingCommits.length} 条）</span>
-                      {appUpdate.needsInstall && (
-                        <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-400">
-                          包含依赖更新
-                        </span>
-                      )}
+                {/* Incoming Update Highlights (Only When Update Exists) */}
+                {hasUpdate && appUpdate && appUpdate.pendingCommits.length > 0 && (
+                  <div className="rounded-2xl border border-[var(--cw-border)] bg-[var(--cw-surface)] p-3.5">
+                    <div className="mb-2 text-[11.5px] font-semibold text-[var(--cw-text)]">
+                      本次更新内容
                     </div>
-                    <div className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/40 p-2">
+                    <div className="max-h-36 space-y-1.5 overflow-y-auto">
                       {appUpdate.pendingCommits.map((c) => (
                         <div
                           key={c.sha}
-                          className="flex items-baseline justify-between gap-2 rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--cw-surface-hover)]"
+                          className="flex items-baseline justify-between gap-2 text-[12px]"
                         >
-                          <div className="min-w-0 flex-1 truncate">
-                            <span className="mr-2 font-mono text-[10.5px] text-emerald-400">
-                              {c.shortSha}
-                            </span>
-                            <span className="text-[var(--cw-text)]">{c.subject}</span>
-                          </div>
-                          <span className="shrink-0 text-[10px] text-[var(--cw-text-faint)]">
-                            {c.author} · {formatRelativeTime(c.date)}
+                          <span className="min-w-0 flex-1 truncate text-[var(--cw-text)]">
+                            {c.subject}
+                          </span>
+                          <span className="shrink-0 text-[10.5px] text-[var(--cw-text-faint)]">
+                            {formatRelativeTime(c.date)}
                           </span>
                         </div>
                       ))}
                     </div>
-                  </div>
-                )}
 
-                {/* Warnings & Stash Option */}
-                {aheadCount > 0 && (
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[11.5px] text-amber-300">
-                    当前本地分支领先远端 {aheadCount} 个提交。为避免覆盖本地提交，请先手动合并/推送后再更新。
-                  </div>
-                )}
-
-                {dirtyWorkingTree && hasUpdate && (
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[11.5px]">
-                    <div className="font-medium text-amber-300">
-                      检测到本地工作区有 {appUpdate?.dirtyFileCount} 处未提交改动
-                    </div>
-                    <label className="mt-2 flex cursor-pointer items-center gap-2 text-[11px] text-[var(--cw-text)]">
-                      <input
-                        type="checkbox"
-                        checked={autoStash}
-                        onChange={(e) => setAutoStash(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded accent-emerald-500"
-                      />
-                      <span>自动暂存本地改动并在更新后恢复 (git stash)</span>
-                    </label>
-                  </div>
-                )}
-
-                {appUpdate?.needsDesktopRebuild && (
-                  <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 px-3.5 py-2.5 text-[11px] text-sky-300">
-                    本次更新包含 <code className="font-mono">src-tauri/</code> 桌面壳改动。Web 与
-                    Daemon 会自动更新；如需刷新原生 macOS `.app` 外壳，更新后可执行{' '}
-                    <code className="font-mono">./scripts/install-macos-app.sh</code>。
-                  </div>
-                )}
-
-                {appUpdate?.stashRef && (
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[11px] text-amber-300">
-                    暂存改动保留在 <code className="font-mono">{appUpdate.stashRef}</code>
-                    ，如恢复时出现冲突请手动处理。
-                  </div>
-                )}
-
-                {/* Error & Logs */}
-                {isError && appUpdate?.lastError && (
-                  <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-[11.5px] text-rose-300">
-                    <div className="font-medium">更新/检测失败</div>
-                    <div className="mt-1 break-words opacity-90">{appUpdate.lastError}</div>
-                  </div>
-                )}
-
-                {appUpdate?.lastOutputTail && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setShowLogs((v) => !v)}
-                      className="inline-flex items-center gap-1.5 text-[11px] text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]"
-                    >
-                      {showLogs ? (
-                        <ChevronDown className="h-3 w-3" />
-                      ) : (
-                        <ChevronRight className="h-3 w-3" />
-                      )}
-                      <Terminal className="h-3 w-3" />
-                      <span>查看最近执行输出</span>
-                    </button>
-                    {showLogs && (
-                      <pre className="mt-1.5 max-h-40 overflow-auto rounded-xl border border-[var(--cw-border)] bg-black/45 p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-300">
-                        {appUpdate.lastOutputTail}
-                      </pre>
+                    {dirtyWorkingTree && (
+                      <label className="mt-3 flex cursor-pointer items-center gap-2 border-t border-[var(--cw-border)] pt-2.5 text-[11.5px] text-[var(--cw-text-muted)]">
+                        <input
+                          type="checkbox"
+                          checked={autoStash}
+                          onChange={(e) => setAutoStash(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded accent-zinc-900 dark:accent-zinc-100"
+                        />
+                        <span>升级期间自动保留我本地尚未提交的修改</span>
+                      </label>
                     )}
                   </div>
                 )}
 
-                {/* Periodic Check Settings */}
-                <div className="cw-soft-card border border-[var(--cw-border)] p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-medium text-[var(--cw-text)]">
-                        定时检测 GitHub 仓库变动
-                      </div>
-                      <div className="mt-0.5 text-[10.5px] text-[var(--cw-text-faint)]">
-                        上次检测：{formatRelativeTime(appUpdate?.lastCheckedAt)}
-                      </div>
+                {/* Calm High-Contrast Human Network Notice (Replaces Low-Contrast Raw Git Error) */}
+                {isError && appUpdate?.lastError && (
+                  <div className="flex items-start gap-2.5 rounded-2xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-3 text-[12px] leading-relaxed text-amber-900 dark:text-amber-200">
+                    <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span>{humanizeUpdateError(appUpdate.lastError)}</span>
+                  </div>
+                )}
+
+                {aheadCount > 0 && hasUpdate && (
+                  <div className="rounded-2xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-3 text-[12px] leading-relaxed text-amber-900 dark:text-amber-200">
+                    当前本地包含尚未同步的开发提交，为保护本地代码，请先合并或推送后再执行自动更新
+                  </div>
+                )}
+
+                {/* Single Clean Apple Switch Row (No Geeky Interval Pills) */}
+                <div className="flex items-center justify-between gap-4 rounded-2xl border border-[var(--cw-border)] bg-[var(--cw-surface)] px-4 py-3.5">
+                  <div>
+                    <div className="text-[12.5px] font-medium text-[var(--cw-text)]">
+                      自动检查更新
                     </div>
-                    <button
-                      type="button"
-                      disabled={!isSupported}
-                      onClick={() =>
-                        void updateAutoCheckConfig({
-                          autoCheckEnabled: !(appUpdate?.autoCheckEnabled ?? true),
-                        })
-                      }
-                      className={`rounded-full px-3 py-1 text-[11px] font-medium transition disabled:opacity-40 ${
-                        appUpdate?.autoCheckEnabled
-                          ? 'bg-emerald-500/20 text-emerald-400'
-                          : 'bg-[var(--cw-surface-hover)] text-[var(--cw-text-muted)]'
-                      }`}
-                    >
-                      {appUpdate?.autoCheckEnabled ? '已开启' : '已暂停'}
-                    </button>
+                    <p className="mt-0.5 text-[11.5px] text-[var(--cw-text-muted)]">
+                      有新版本时自动在左下角提醒
+                    </p>
                   </div>
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                    <span className="mr-1 text-[10.5px] text-[var(--cw-text-faint)]">
-                      检测间隔：
-                    </span>
-                    {CHECK_INTERVAL_OPTIONS.map((opt) => {
-                      const active = appUpdate?.checkIntervalMs === opt.ms;
-                      return (
-                        <button
-                          key={opt.ms}
-                          type="button"
-                          disabled={!isSupported}
-                          onClick={() =>
-                            void updateAutoCheckConfig({ checkIntervalMs: opt.ms })
-                          }
-                          className={`rounded-full px-2.5 py-0.5 text-[10.5px] transition disabled:opacity-40 ${
-                            active
-                              ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
-                              : 'bg-[var(--cw-surface-hover)] text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Footer */}
-              <div className="flex items-center justify-between gap-2 border-t border-[var(--cw-border)] px-5 py-3">
-                <button
-                  type="button"
-                  disabled={isChecking || isUpdating || !isSupported}
-                  onClick={() => void checkForUpdates(false)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)] disabled:opacity-45"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isChecking ? 'animate-spin' : ''}`} />
-                  <span>{isChecking ? '检测中…' : '立即检测'}</span>
-                </button>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    className="rounded-full px-3 py-1.5 text-xs text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
-                  >
-                    关闭
-                  </button>
-                  {hasUpdate && (
-                    <button
-                      type="button"
-                      disabled={!canOneClickApply}
-                      onClick={() => void applyAppUpdate(autoStash)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      {isUpdating ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <ArrowUpCircle className="h-3.5 w-3.5" />
-                      )}
-                      <span>{isUpdating ? '更新中…' : '一键更新'}</span>
-                    </button>
-                  )}
+                  <AppleSwitch
+                    checked={Boolean(appUpdate?.autoCheckEnabled ?? true)}
+                    disabled={!isSupported}
+                    onChange={(next) =>
+                      void updateAutoCheckConfig({
+                        autoCheckEnabled: next,
+                      })
+                    }
+                  />
                 </div>
               </div>
             </div>

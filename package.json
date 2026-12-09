@@ -5,15 +5,16 @@
   "description": "CoveWorker — Local 24/7 Multi-CLI Agent Orchestration Platform",
   "workspaces": [
     "packages/shared",
+    "packages/relay",
     "packages/daemon",
     "packages/web"
   ],
   "scripts": {
-    "dev": "npm run build --workspace=@coveworker/shared && concurrently -n daemon,web -c cyan,magenta \"npm run dev --workspace=@coveworker/daemon\" \"npm run dev --workspace=@coveworker/web\"",
-    "build": "npm run build --workspace=@coveworker/shared && npm run build --workspace=@coveworker/daemon && npm run build --workspace=@coveworker/web",
+    "dev": "npm run build --workspace=@coveworker/shared && npm run build --workspace=@coveworker/relay && concurrently -n daemon,web -c cyan,magenta \"npm run dev --workspace=@coveworker/daemon\" \"npm run dev --workspace=@coveworker/web\"",
+    "build": "npm run build --workspace=@coveworker/shared && npm run build --workspace=@coveworker/relay && npm run build --workspace=@coveworker/daemon && npm run build --workspace=@coveworker/web",
     "start": "npm run start --workspace=@coveworker/daemon",
-    "typecheck": "npm run typecheck --workspace=@coveworker/shared && npm run typecheck --workspace=@coveworker/daemon && npm run typecheck --workspace=@coveworker/web",
-    "test": "npm run test --workspace=@coveworker/daemon",
+    "typecheck": "npm run typecheck --workspace=@coveworker/shared && npm run typecheck --workspace=@coveworker/relay && npm run typecheck --workspace=@coveworker/daemon && npm run typecheck --workspace=@coveworker/web",
+    "test": "npm run test --workspace=@coveworker/relay && npm run test --workspace=@coveworker/daemon",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "tauri:install": "bash scripts/install-macos-app.sh"

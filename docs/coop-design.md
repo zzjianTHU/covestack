@@ -1,8 +1,21 @@
-# CoveStack 联机协作设计方案（Co-op Room · 远期/下一期蓝图）
+# CoveStack 联机协作与订阅/API 算力共享架构方案（Co-op Room · 已落地）
 
-> 本文档沉淀 CoveStack「单机为主 + 一键联机协作」的架构设计，目标是让安装 CoveStack 的成员通过轻量中继服务器快速进入同一个项目房间，实现**任务看板共享、自由建单/接单、非对称 CLI 控制权与代码 Patch 安全合入**。
+> 本文档沉淀 CoveStack「轻量调度壳 + 免 Tailscale 中继联机 + 按任务沙箱隔离 + 主机 PMO 审核合并」的核心实现架构：支持成员将本机**已认证的官方订阅 CLI（Claude Code / Codex / Antigravity）**与**直连 API 引擎**同时开放给队友按任务隔离调用，同时支持本地 API 引擎一键切换**借壳本机原生 CLI Harness（`--bare` / 隔离 `CODEX_HOME`）**与内置 HTTP 直连双模式，互不冲突。
 
 ---
+
+## 当前入口与维护边界
+
+| 使用场景 | 入口与责任 | 状态归属 |
+| --- | --- | --- |
+| 多人围绕同一项目开房、认领任务、派单、交回补丁 | 主路径为侧栏联机入口及 daemon 的 `/api/coop/*`。房间逻辑在 `packages/daemon/src/coop/room-manager.ts`，`packages/relay` 负责传输和暂存 | 房主保存项目状态，补丁在房主的独立工作树审阅 |
+| 通过邀请链接把单个远端引擎接入本机 | `peer-bridge.ts` 保留 `/api/peer/*` 与 `/api/engines/connect-invite`。已有邀请、额度和引擎配置继续由这条链路处理 | 引擎提供方管理授权与额度 |
+| 已有项目成员、节点、已发布 Agent 和会话交接 | `collaboration.ts` 提供成员、节点、任务与会话接口。已有客户端继续使用原路由 | 本机 daemon 的项目、成员、节点及会话记录 |
+| 历史 Python 成员服务 | 原 `team/` 源码已经归档。当前发布与桌面启动均不包含此入口 | 已有独立安装的数据由原服务管理 |
+
+后续跨机项目协作功能进入 Co-op Room；单引擎邀请继续由 Peer Bridge 维护。归档 Python 源码不会迁移已有独立服务的成员、凭证或未完成任务；这些记录仍由原部署管理。
+
+桌面构建从仓库根运行 `npm run tauri:build`，唯一配置为 `src-tauri/tauri.conf.json`。打包前应核对 `src-tauri/Info.plist` 中的 `COVE_DATA_DIR`；当前桌面配置指定了本机绝对路径。
 
 ## 1. 核心原则与权限模型
 

@@ -1,4 +1,7 @@
+import { getDaemonPaths } from '../config.js';
+import { resolveModelProfile } from './model-capabilities.js';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { PlanItem, SubagentTraceInfo } from '@coveworker/shared';
 import {
@@ -12,12 +15,10 @@ import {
 } from './base.js';
 
 const AGY_FALLBACK_BINARIES = [
-  '/Applications/Gemini.app/Contents/Helpers/agy',
+  path.join(os.homedir(), '.local', 'bin', 'agy'),
   '/Applications/Antigravity.app/Contents/Helpers/agy',
+  '/Applications/Gemini.app/Contents/Helpers/agy',
 ];
-
-const AGY_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
-const AGY_MODEL_EFFORT_SUFFIX_RE = /^(.*)-(low|medium|high|xhigh|max)$/i;
 
 function isAgyBinary(bin: string): boolean {
   return path.basename(bin).toLowerCase() === 'agy';
@@ -450,24 +451,9 @@ export class GeminiAdapter implements CliAdapter {
         : options.prompt;
 
     const args: string[] = ['-p', fullPrompt, '--output-format', 'stream-json'];
-    let model = options.model || options.engine.defaultModel;
-    const effort = (options.effort || options.engine.defaultEffort || '').toLowerCase();
-
-    let appendEffortFlag = false;
-    if (useAgy && model && model !== 'default') {
-      const suffixMatch = model.match(AGY_MODEL_EFFORT_SUFFIX_RE);
-      if (suffixMatch) {
-        const [, baseModel, suffixEffort] = suffixMatch;
-        if (effort && AGY_EFFORTS.has(effort) && effort !== suffixEffort.toLowerCase()) {
-          const swappedModel = `${baseModel}-${effort}`;
-          if (options.engine.availableModels.includes(swappedModel)) {
-            model = swappedModel;
-          }
-        }
-      } else if (effort && AGY_EFFORTS.has(effort)) {
-        appendEffortFlag = true;
-      }
-    }
+    const { model } = resolveModelProfile(
+      options.engine, options.model || options.engine.defaultModel, options.effort, useAgy ? 'agy' : 'gemini',
+    );
 
     if (model && model !== 'default') {
       args.push('--model', model);
@@ -477,16 +463,17 @@ export class GeminiAdapter implements CliAdapter {
       if (options.cwd) {
         args.push('--add-dir', options.cwd);
       }
-      if (appendEffortFlag) {
-        args.push('--effort', effort);
+      const uploadsDir = path.join(getDaemonPaths().dataDir, 'uploads');
+      if (fs.existsSync(uploadsDir) && path.resolve(uploadsDir) !== path.resolve(options.cwd || '')) {
+        args.push('--add-dir', uploadsDir);
       }
-
       const isReadOnly =
         options.permission === 'read_only' || options.permissionPreset === 'read_only';
       if (isReadOnly) {
-        // agy --mode plan triggers /plan implementation_plan flow and denies read commands in headless mode;
-        // use --mode auto with explicit write-tool deny rules and read/MCP allow rules instead.
-        args.push('--mode', 'auto');
+        // agy --mode auto falls back to default interactive mode on accounts without auto-mode entitlement;
+        // pair OS-level --sandbox with command(*)/read_file(*) allow rules and explicit write_file(*)/destructive
+        // deny rules so compound read-only inspection commands never fail headless permission checks.
+        args.push('--mode', 'auto', '--sandbox');
       } else {
         args.push('--mode', 'auto', '--dangerously-skip-permissions');
       }
@@ -495,41 +482,31 @@ export class GeminiAdapter implements CliAdapter {
         args.push('--conversation', resumeSessionId);
       }
 
-      if (options.mcpHttpUrl) {
+      if (
+        options.mcpHttpUrl &&
+        (!isReadOnly || options.allowMcpOrchestration) &&
+        process.env.COVE_SKIP_GLOBAL_AGY_MCP !== '1'
+      ) {
         await this.ensureAgyHttpMcp(bin, options.mcpHttpUrl, options.engine.envVars);
       }
 
       const allowRules: string[] = [
         ...(options.mcpHttpUrl ? ['mcp(coveworker/*)', 'mcp(coveworker)'] : []),
-        ...(isReadOnly
-          ? [
-              'command(rg *)',
-              'command(grep *)',
-              'command(find *)',
-              'command(ls*)',
-              'command(pwd)',
-              'command(cat *)',
-              'command(head *)',
-              'command(tail *)',
-              'command(sed *)',
-              'command(wc *)',
-              'command(tree*)',
-              'command(git status*)',
-              'command(git diff*)',
-              'command(git log*)',
-              'command(git show*)',
-              'command(git branch*)',
-              'command(git rev-parse*)',
-            ]
-          : []),
+        ...(isReadOnly ? ['read_file(*)', 'command(*)'] : []),
       ];
       const denyRules: string[] = isReadOnly
         ? [
+            'write_file(*)',
             'write_to_file',
             'replace_file_content',
             'multi_replace_file_content',
             'write_file',
             'edit_file',
+            'notebook_edit',
+            'command(rm *)',
+            'command(git push*)',
+            'command(git reset --hard*)',
+            'command(git clean*)',
           ]
         : [];
       if (allowRules.length > 0 || denyRules.length > 0) {
@@ -604,8 +581,15 @@ export class GeminiAdapter implements CliAdapter {
                 .join(', ');
               resultError = `无头模式权限被拒 (${names || 'tool'})，请检查引擎权限设置。`;
             }
-            if (res.status === 'ERROR' || res.is_error === true) {
-              const errMsg = typeof res.error === 'string' ? res.error : typeof res.response === 'string' ? res.response : '';
+            if (res.status === 'ERROR' || res.status === 'INTERRUPTED' || res.is_error === true) {
+              const errMsg =
+                typeof res.error === 'string' && res.error
+                  ? res.error
+                  : res.status === 'INTERRUPTED'
+                    ? 'interrupted'
+                    : typeof res.response === 'string'
+                      ? res.response
+                      : '';
               if (errMsg) resultError = errMsg;
             }
           } else if (typeof parsed.content === 'string') {
@@ -640,20 +624,48 @@ export class GeminiAdapter implements CliAdapter {
 
     const useAgy = isAgyBinary(bin);
     let attempt = await this.runAttempt(bin, useAgy, options, options.resumeSessionId);
-    const combinedErr = `${attempt.resultError}\n${attempt.stderrLines.join('\n')}`;
+    let combinedErr = `${attempt.resultError}\n${attempt.stderrLines.join('\n')}`;
 
+    let retriedFresh = false;
     if (
       options.resumeSessionId &&
       !options.abortSignal?.aborted &&
       !attempt.accumulated &&
-      /(conversation .* not found|session .* not found|context canceled)/i.test(combinedErr)
+      /(conversation .* not found|session .* not found|requested entity was not found|not_found \(code 404\)|code 404.*not found|invalid conversation|context canceled|interrupted|already running|conversation is busy)/i.test(
+        combinedErr
+      )
+    ) {
+      retriedFresh = true;
+      options.onEvent({
+        type: 'trace_step',
+        kind: 'warning',
+        label: '原对话线程已过期或曾被中断，自动开启新对话继续',
+      });
+      attempt = await this.runAttempt(bin, useAgy, options, null);
+      combinedErr = `${attempt.resultError}\n${attempt.stderrLines.join('\n')}`;
+    }
+
+    if (
+      !retriedFresh &&
+      !options.abortSignal?.aborted &&
+      !attempt.accumulated &&
+      /(^\s*interrupted\s*$|context canceled|stream closed|eligibility check failed[\s\S]*service unavailable)/im.test(
+        combinedErr
+      )
     ) {
       options.onEvent({
         type: 'trace_step',
         kind: 'warning',
-        label: '原对话线程已过期或属于其他引擎，自动开启新对话',
+        label: '模型流连接瞬时中断，1 秒后自动重连重试',
       });
-      attempt = await this.runAttempt(bin, useAgy, options, null);
+      await new Promise((r) => setTimeout(r, 1000));
+      if (!options.abortSignal?.aborted) {
+        attempt = await this.runAttempt(bin, useAgy, options, null);
+      }
+    }
+
+    if (options.abortSignal?.aborted && !attempt.accumulated) {
+      throw new Error('Run aborted');
     }
 
     if ((attempt.code !== 0 || attempt.resultError) && !attempt.accumulated) {

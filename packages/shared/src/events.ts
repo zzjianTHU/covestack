@@ -1,5 +1,7 @@
 import type {
   AppUpdateState,
+  CoopApprovalRequest,
+  CoopRoomState,
   Decision,
   DeliveryRun,
   EngineConfig,
@@ -9,6 +11,7 @@ import type {
   PlanItem,
   QuotaWindowSummary,
   RemoteChannelConfig,
+  Role,
   Session,
   TaskRun,
   TraceStep,
@@ -130,8 +133,26 @@ export type ServerWsEvent =
       };
     }
   | {
+      type: 'roles:updated';
+      payload: {
+        roles: Role[];
+      };
+    }
+  | {
       type: 'system:update';
       payload: {
         update: AppUpdateState;
+      };
+    }
+  | {
+      type: 'coop:state';
+      payload: {
+        state: CoopRoomState;
+      };
+    }
+  | {
+      type: 'coop:approval_request';
+      payload: {
+        request: CoopApprovalRequest;
       };
     };

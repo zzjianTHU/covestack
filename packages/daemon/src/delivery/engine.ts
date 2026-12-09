@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import type {
   DbGuardFinding,
@@ -30,6 +31,33 @@ import { scanDestructiveDbChanges } from './db-guard.js';
 import { normalizeGithubRepoSlug, type DeliveryCommandRunner } from './diagnostics.js';
 
 const execFileAsync = promisify(execFile);
+
+function resolveAutoVerifyCommand(repoPath: string): string | null {
+  if (!repoPath || !fs.existsSync(repoPath)) return null;
+  const pkgPath = path.join(repoPath, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+        scripts?: Record<string, string>;
+      };
+      const runner = fs.existsSync(path.join(repoPath, 'pnpm-lock.yaml'))
+        ? 'pnpm'
+        : fs.existsSync(path.join(repoPath, 'yarn.lock'))
+          ? 'yarn'
+          : fs.existsSync(path.join(repoPath, 'bun.lockb'))
+            ? 'bun'
+            : 'npm';
+      if (pkg.scripts?.build) return `${runner} run build`;
+      if (pkg.scripts?.typecheck) return `${runner} run typecheck`;
+    } catch {
+      return null;
+    }
+  }
+  if (fs.existsSync(path.join(repoPath, 'Cargo.toml'))) {
+    return 'cargo check';
+  }
+  return null;
+}
 
 export interface TriggerDeliveryInput {
   projectId: string;
@@ -421,10 +449,14 @@ export class DeliveryEngine {
       }
     }
 
-    if (!input.dryRun && project.deliveryProfile.deployCommand?.trim()) {
+    const rawDeployCmd = project.deliveryProfile.deployCommand?.trim() || '';
+    const resolvedDeployCmd =
+      rawDeployCmd === '@auto' ? resolveAutoVerifyCommand(project.repoPath) || '' : rawDeployCmd;
+
+    if (!input.dryRun && resolvedDeployCmd) {
       currentRun = this.updateRun(runId, { stage: 'deploy', prUrl });
       try {
-        await this.runCommand('/bin/sh', ['-c', project.deliveryProfile.deployCommand], {
+        await this.runCommand('/bin/sh', ['-c', resolvedDeployCmd], {
           cwd: fs.existsSync(project.repoPath) ? project.repoPath : process.cwd(),
           env: buildEnrichedEnv(),
           timeout: 60_000,
@@ -433,7 +465,10 @@ export class DeliveryEngine {
         const msg = err instanceof Error ? err.message : String(err);
         return this.updateRun(runId, {
           stage: 'failed',
-          smokeStatus: `部署命令执行失败：${msg.slice(0, 180)}`,
+          smokeStatus:
+            rawDeployCmd === '@auto'
+              ? `自动构建校验未通过：${msg.slice(0, 180)}`
+              : `部署命令执行失败：${msg.slice(0, 180)}`,
         });
       }
     }

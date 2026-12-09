@@ -112,6 +112,9 @@ CREATE TABLE IF NOT EXISTS decisions (
 );
 
 CREATE TABLE IF NOT EXISTS worktrees (
+  head_commit_sha TEXT,
+  base_commit_sha TEXT,
+  exec_node_id TEXT,
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
   goal_id TEXT,
@@ -126,6 +129,13 @@ CREATE TABLE IF NOT EXISTS worktrees (
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
+  head_commit_sha TEXT,
+  base_commit_sha TEXT,
+  exec_node_id TEXT,
+  published_agent_id TEXT,
+  visibility TEXT NOT NULL DEFAULT 'private',
+  initiator_name TEXT,
+  initiator_member_id TEXT,
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
   title TEXT NOT NULL,
@@ -173,6 +183,12 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE TABLE IF NOT EXISTS task_runs (
+  parent_run_id TEXT,
+  head_commit_sha TEXT,
+  base_commit_sha TEXT,
+  client_request_id TEXT,
+  published_agent_id TEXT,
+  initiator_member_id TEXT,
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
   project_id TEXT NOT NULL,
@@ -309,4 +325,54 @@ CREATE INDEX IF NOT EXISTS idx_runs_status ON task_runs(status, last_heartbeat_a
 CREATE INDEX IF NOT EXISTS idx_usage_engine_time ON usage_events(engine_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_delivery_project ON delivery_runs(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_pmo_incidents_project ON pmo_incidents(project_id, status, created_at);
+`;
+
+export const COLLAB_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS exec_nodes (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, kind TEXT NOT NULL, ssh_host TEXT NOT NULL DEFAULT '', repo_path TEXT NOT NULL,
+  max_concurrency INTEGER NOT NULL DEFAULT 2, status TEXT NOT NULL DEFAULT 'online',
+  last_probe_json TEXT, last_seen_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_engines (
+  node_id TEXT NOT NULL REFERENCES exec_nodes(id) ON DELETE CASCADE, engine_id TEXT NOT NULL,
+  binary_path TEXT NOT NULL DEFAULT '', health_status TEXT NOT NULL DEFAULT 'missing',
+  health_message TEXT NOT NULL DEFAULT '', version TEXT, cooldown_until INTEGER, last_checked_at INTEGER,
+  PRIMARY KEY(node_id,engine_id)
+);
+CREATE TABLE IF NOT EXISTS workspace_members (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL, revoked_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS published_agents (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(id), name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  permission TEXT NOT NULL DEFAULT 'read_only', allow_handoff INTEGER NOT NULL DEFAULT 1,
+  daily_run_limit INTEGER NOT NULL DEFAULT 20, daily_token_limit INTEGER NOT NULL DEFAULT 600000,
+  enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS published_agent_nodes (
+  published_agent_id TEXT NOT NULL REFERENCES published_agents(id) ON DELETE CASCADE,
+  node_id TEXT NOT NULL REFERENCES exec_nodes(id) ON DELETE CASCADE, PRIMARY KEY(published_agent_id,node_id)
+);
+CREATE TABLE IF NOT EXISTS published_agent_members (
+  published_agent_id TEXT NOT NULL REFERENCES published_agents(id) ON DELETE CASCADE,
+  member_id TEXT NOT NULL REFERENCES workspace_members(id) ON DELETE CASCADE, PRIMARY KEY(published_agent_id,member_id)
+);
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  actor_key TEXT NOT NULL, client_request_id TEXT NOT NULL, method_path TEXT NOT NULL,
+  response_status INTEGER NOT NULL, response_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY(actor_key,client_request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_run_agent_usage ON task_runs(published_agent_id,initiator_member_id,started_at);
+CREATE TRIGGER IF NOT EXISTS project_local_node AFTER INSERT ON projects BEGIN
+  INSERT INTO exec_nodes(id,project_id,name,kind,repo_path,created_at,updated_at)
+  VALUES ('local-' || NEW.id, NEW.id,'本机','local',NEW.repo_path,NEW.created_at,NEW.updated_at);
+END;
+CREATE TRIGGER IF NOT EXISTS sync_local_repo AFTER UPDATE OF repo_path ON projects BEGIN
+  UPDATE exec_nodes SET repo_path=NEW.repo_path,updated_at=NEW.updated_at WHERE id='local-' || NEW.id;
+END;
+INSERT OR IGNORE INTO exec_nodes(id,project_id,name,kind,repo_path,created_at,updated_at)
+SELECT 'local-' || id,id,'本机','local',repo_path,created_at,updated_at FROM projects;
 `;

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowRight,
+  FolderOpen,
   Lightbulb,
   Plus,
   Sparkles,
@@ -20,8 +21,9 @@ const STATUS_META: Record<IdeaStatus, { label: string; badge: string }> = {
 };
 
 export const IdeaInbox: React.FC = () => {
-  const { activeProjectId, ideas, goals, refreshBoard, setActiveNav, showToast } =
+  const { projects, activeProjectId, ideas, goals, refreshBoard, setActiveNav, showToast } =
     useCoveStore();
+  const activeProject = projects.find((p) => p.id === activeProjectId);
   const [draft, setDraft] = useState('');
   const [filter, setFilter] = useState<'all' | IdeaStatus>('all');
   const [triaging, setTriaging] = useState(false);
@@ -44,7 +46,7 @@ export const IdeaInbox: React.FC = () => {
       const res = await api.triageIdeas(activeProjectId);
       await refreshBoard();
       showToast(
-        `PMO 已整理 ${res.updatedIdeas.length} 条灵感，新增 ${res.createdGoals.length} 个开发目标`
+        `已归类 ${res.updatedIdeas.length} 条备忘，新增 ${res.createdGoals.length} 个开发目标`
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : '整理失败');
@@ -57,24 +59,36 @@ export const IdeaInbox: React.FC = () => {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--cw-border)] px-7 py-4">
-        <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight">
-            <Lightbulb className="h-4 w-4 text-amber-400" />
-            灵感表
-          </h1>
-          <p className="text-xs text-[var(--cw-text-muted)]">
-            随时记录修改意见、交互建议或突发灵感，不打断当前开发节奏；由 PMO 结合第一性原理择机排期
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--cw-border)] px-8 py-4">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">
+              备忘池
+            </h1>
+            {activeProject && (
+              <span
+                title={activeProject.repoPath}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--cw-border)] bg-[var(--cw-card-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--cw-text-muted)]"
+              >
+                <FolderOpen className="h-3 w-3 shrink-0 text-[var(--cw-text-faint)]" />
+                <span className="max-w-[220px] truncate">{activeProject.name}</span>
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs leading-relaxed text-[var(--cw-text-muted)]">
+            {activeProject
+              ? `仅属于「${activeProject.name}」文件夹的独立备忘录，与其他工作区完全隔离，支持按本文件夹看板自动归类排期`
+              : '每个文件夹独立拥有的专属备忘录，支持按当前看板优先级自动归类排期'}
           </p>
         </div>
 
         <button
           disabled={triaging || inboxCount === 0}
           onClick={() => void handleTriage()}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm transition hover:opacity-95 disabled:opacity-40"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--cw-text)] px-3.5 py-1.5 text-xs font-medium text-[var(--cw-bg)] transition hover:opacity-90 disabled:opacity-35"
         >
           <Sparkles className={`h-3.5 w-3.5 ${triaging ? 'animate-spin' : ''}`} />
-          让 PMO 结合第一性原理整理排期 ({inboxCount})
+          <span>自动归类排期 ({inboxCount})</span>
         </button>
       </header>
 
@@ -92,7 +106,11 @@ export const IdeaInbox: React.FC = () => {
                   void handleAdd();
                 }
               }}
-              placeholder="想到什么随时记下来：例如「希望给每个工作树合并完自动发一条极简总结卡片」或「把按钮圆角调柔和一点」（⌘+Enter 保存）"
+              placeholder={
+                activeProject
+                  ? `记录「${activeProject.name}」的想法或待办：例如「希望给每个工作树合并完自动发总结卡」或「把按钮圆角调柔和一点」（⌘+Enter 保存）`
+                  : '想到什么随时记下来（⌘+Enter 保存）'
+              }
               className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed outline-none placeholder:text-[var(--cw-text-faint)]"
             />
             <div className="mt-2 flex justify-end">
@@ -102,7 +120,7 @@ export const IdeaInbox: React.FC = () => {
                 className="inline-flex items-center gap-1 rounded-xl bg-[var(--cw-text)] px-3.5 py-1.5 text-xs font-medium text-[var(--cw-bg)] disabled:opacity-30"
               >
                 <Plus className="h-3.5 w-3.5" />
-                存入灵感表
+                存入备忘
               </button>
             </div>
           </form>

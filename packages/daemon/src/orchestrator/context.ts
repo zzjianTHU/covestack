@@ -1,6 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import type { ServerWsEvent, Session } from '@coveworker/shared';
-import { mapGoalRow, mapMessageRow, mapProjectRow, mapSessionRow, type DbHandle } from '../db/database.js';
+import { mapGoalRow, mapProjectRow, mapSessionRow, type DbHandle } from '../db/database.js';
+
+const HORIZON_LABELS: Record<string, string> = {
+  near: '近期',
+  mid: '中期',
+  far: '远期',
+};
+
+const GOAL_STATUS_LABELS: Record<string, string> = {
+  not_started: '待开始',
+  planning: '规划中',
+  developing: '进行中',
+  testing: '测试中',
+  awaiting_acceptance: '待验收',
+  blocked: '受阻',
+  done: '已完成',
+};
 
 const COLLAPSE_THRESHOLD_CHARS = 2000;
 
@@ -75,56 +91,94 @@ export class ContextManager {
     };
   }
 
-  addSessionTokens(sessionId: string, deltaTokens: number): Session | null {
-    if (deltaTokens > 0) {
-      this.db
-        .prepare('UPDATE sessions SET token_used = token_used + ?, updated_at = ? WHERE id = ?')
-        .run(deltaTokens, Date.now(), sessionId);
-    }
-    const row = this.db
-      .prepare('SELECT * FROM sessions WHERE id = ?')
-      .get(sessionId) as Record<string, unknown> | undefined;
-    if (!row) return null;
-    const session = mapSessionRow(row);
-    this.broadcast?.({ type: 'session:updated', payload: { session } });
-    return session;
+  addSessionTokens(sessionId: string, deltaTokens: number, generation?: number): Session | null {
+    return this.updateContext(sessionId, deltaTokens, false, generation)?.session ?? null;
   }
 
-  /**
-   * Anchor-preserving compaction: pins Project First Principles + active Goal snapshot
-   * + condensed recent conversation summary, resets external CLI session ID so next turn
-   * stays crisp and low-cost.
-   */
   compactSession(sessionId: string): { session: Session; summaryMessageId: string } {
-    const sessRow = this.db
-      .prepare('SELECT * FROM sessions WHERE id = ?')
-      .get(sessionId) as Record<string, unknown> | undefined;
-    if (!sessRow) {
-      throw new Error(`Session not found: ${sessionId}`);
+    const result = this.updateContext(sessionId, 0, true);
+    if (!result?.summaryMessageId) throw new Error(`Session not found: ${sessionId}`);
+    return { session: result.session, summaryMessageId: result.summaryMessageId };
+  }
+
+  private updateContext(sessionId: string, delta: number, force: boolean, generation?: number) {
+    let session: Session | undefined;
+    let summaryMessageId: string | undefined;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId) as Record<string, unknown> | undefined;
+      if (row) {
+        session = mapSessionRow(row);
+        // Late completions from a retired CLI conversation still count in quota, not in the new window.
+        if (generation === undefined || session.compactionCount === generation) {
+          if (Number.isFinite(delta) && delta > 0) {
+            session.tokenUsed += Math.ceil(delta);
+            session.updatedAt = Date.now();
+            this.db.prepare('UPDATE sessions SET token_used = ?, updated_at = ? WHERE id = ?')
+              .run(session.tokenUsed, session.updatedAt, sessionId);
+          }
+          const highWater = Math.ceil(session.tokenBudget * 0.8);
+          if (force || (session.mode === 'pmo_chat' && !session.archived && highWater > 0 && session.tokenUsed >= highWater)) {
+            summaryMessageId = this.writeAnchor(session, force);
+          }
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
     }
-    const session = mapSessionRow(sessRow);
+    if (!session) return null;
+    this.broadcast?.({ type: 'session:updated', payload: { session } });
+    if (summaryMessageId) this.broadcast?.({ type: 'message:created', payload: { sessionId, messageId: summaryMessageId } });
+    return { session, summaryMessageId };
+  }
+
+  private writeAnchor(session: Session, force: boolean): string | undefined {
+    const sessionId = session.id;
+    const roleMsgCountRow = this.db
+      .prepare("SELECT COUNT(*) AS c FROM messages WHERE session_id = ? AND sender_type = 'role'")
+      .get(sessionId) as { c: number } | undefined;
+    if (!force && (roleMsgCountRow?.c ?? 0) === 0) {
+      return undefined;
+    }
+
     const projRow = this.db
       .prepare('SELECT * FROM projects WHERE id = ?')
       .get(session.projectId) as Record<string, unknown>;
     const project = mapProjectRow(projRow);
 
     const goalRows = this.db
-      .prepare('SELECT * FROM goals WHERE project_id = ? ORDER BY sort_order ASC LIMIT 12')
-      .all(session.projectId) as Record<string, unknown>[];
+      .prepare("SELECT * FROM goals WHERE project_id = ? ORDER BY id = ? DESC, status = 'done', sort_order ASC LIMIT 12")
+      .all(session.projectId, session.goalId ?? null) as Record<string, unknown>[];
     const goals = goalRows.map(mapGoalRow);
 
-    const msgRows = this.db
-      .prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC')
-      .all(sessionId) as Record<string, unknown>[];
-    const messages = msgRows.map(mapMessageRow);
-
-    const recentSnippets = messages
+    const recent = this.db.prepare(
+      `SELECT id, sender_type, substr(content, 1, 350) AS excerpt FROM messages
+       WHERE session_id = ? AND sender_type IN ('user', 'role')
+       ORDER BY created_at DESC, rowid DESC LIMIT 8`
+    ).all(sessionId) as Array<{ id: string; sender_type: string; excerpt: string }>;
+    const recentSnippets = recent
+      .reverse()
+      .filter((m) => !/^(?:⚠️|🚨)\s*本轮执行失败/u.test(m.excerpt.trim()))
       .slice(-6)
-      .map((m) => `- ${m.senderType === 'user' ? '用户' : '协同摘要'}: ${m.content.replace(/\s+/g, ' ').slice(0, 90)}`)
+      .map((m) => {
+        const clean = m.excerpt.replace(/\s+/g, ' ').trim();
+        return `- **${m.sender_type === 'user' ? '用户' : '协同回复'}**：${clean}`;
+      })
       .join('\n');
-
+    const original = this.db.prepare(
+      "SELECT id, substr(content, 1, 1200) AS excerpt FROM messages WHERE session_id = ? AND sender_type = 'user' ORDER BY created_at, rowid LIMIT 1"
+    ).get(sessionId) as { id: string; excerpt: string } | undefined;
+    const latestRun = this.db.prepare(
+      "SELECT id, substr(handoff_summary, 1, 500) AS summary FROM task_runs WHERE session_id = ? AND status = 'completed' ORDER BY finished_at DESC LIMIT 1"
+    ).get(sessionId) as { id: string; summary: string | null } | undefined;
     const goalLines = goals
-      .map((g) => `- [${g.horizon}/${g.status}] ${g.title}`)
+      .map((g) => {
+        const hLabel = HORIZON_LABELS[g.horizon] || g.horizon;
+        const sLabel = GOAL_STATUS_LABELS[g.status] || g.status;
+        return `- [${hLabel} · ${sLabel}] ${g.title}`;
+      })
       .join('\n');
 
     const anchorText = [
@@ -137,10 +191,15 @@ export class ContextManager {
       goalLines || '（暂无目标）',
       '',
       '**锚点三 · 压缩前关键对话纪要：**',
-      recentSnippets || '（无前置记录）',
-    ].join('\n');
+      original ? `- **初始目标**：${original.excerpt.replace(/\s+/g, ' ').trim()}` : '',
+      latestRun?.summary ? `- **最近阶段产出**：${latestRun.summary.replace(/\s+/g, ' ').trim()}` : '',
+      recentSnippets || '（无有效前置对话）',
+    ]
+      .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
+      .join('\n');
 
     const compactedTokens = Math.max(450, Math.ceil(anchorText.length / 2));
+    if (!force && session.tokenUsed - compactedTokens < Math.max(1, Math.ceil(session.tokenBudget * 0.1))) return undefined;
     const now = Date.now();
     const summaryMessageId = `msg-${randomUUID().slice(0, 10)}`;
 
@@ -168,17 +227,10 @@ export class ContextManager {
         now
       );
 
-    const updatedRow = this.db
-      .prepare('SELECT * FROM sessions WHERE id = ?')
-      .get(sessionId) as Record<string, unknown>;
-    const updatedSession = mapSessionRow(updatedRow);
-
-    this.broadcast?.({ type: 'session:updated', payload: { session: updatedSession } });
-    this.broadcast?.({
-      type: 'message:created',
-      payload: { sessionId, messageId: summaryMessageId },
-    });
-
-    return { session: updatedSession, summaryMessageId };
+    session.externalSessionId = null;
+    session.tokenUsed = compactedTokens;
+    session.compactionCount++;
+    session.updatedAt = now;
+    return summaryMessageId;
   }
 }

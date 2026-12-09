@@ -5,6 +5,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@coveworker/shared': path.resolve(__dirname, '../shared/src/index.ts'),
+      '@coveworker/relay': path.resolve(__dirname, '../relay/src/index.ts'),
     },
   },
   test: {

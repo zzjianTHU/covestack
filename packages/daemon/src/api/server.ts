@@ -1,14 +1,24 @@
+import { Access,isAllowedControlOrigin,isAllowedControlRequest,loopback,unauthorized } from './access.js';
+import { mountCoopRoutes } from './coop-routes.js';
+import { ensurePeerTables, isAuthenticatedPeerRequest, mountPeerAndProfileRoutes } from './peer-bridge.js';
+import { mountCollaboration } from './collaboration.js';
+import { CoopRoomManager } from '../coop/room-manager.js';
+import { CollaborationStore } from '../db/collaboration.js';
+import { PublishedRuns } from '../orchestrator/published-runs.js';
+import { publishedReadTools, readTools } from '../mcp/scope.js';
+import type { ActorIdentity } from '@coveworker/shared';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import cors from 'cors';
 import express, { type Request, type Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { isAllowedLocalRequest, isAllowedOrigin, localAccessGuard } from './local-access.js';
+import { isAllowedOrigin } from './local-access.js';
 import {
   AnswerQuestionCardSchema,
   ApplyAppUpdateSchema,
@@ -25,8 +35,10 @@ import {
   CreateRoleSchema,
   CreateSessionSchema,
   DeliveryProfileSchema,
+  AutoConnectApiEngineSchema,
   LaunchTaskSchema,
   LeadDispatchSchema,
+  ProbeApiEngineSchema,
   ReportPmoIncidentSchema,
   ResolveDecisionSchema,
   SendSubagentSchema,
@@ -51,6 +63,12 @@ import {
   type ServerWsEvent,
 } from '@coveworker/shared';
 import { checkAllEngines, getEngineById, listEngines } from '../adapters/registry.js';
+import {
+  autoDiscoverApiConnection,
+  probeApiConnection,
+  sanitizeEngineForClient,
+  sanitizeEnginesForClient,
+} from '../adapters/api-engine.js';
 import { RemoteChannelManager } from '../channels/manager.js';
 import { buildEnrichedEnv, type DaemonPaths } from '../config.js';
 import {
@@ -97,6 +115,8 @@ import {
   listGoalDependencies,
 } from '../orchestrator/dependencies.js';
 import { buildGenieRecommendations } from '../orchestrator/genie-recommender.js';
+import { WorktreeMaintenance } from '../workers/worktree-maintenance.js';
+import { WaveRunner } from '../orchestrator/wave-runner.js';
 import { HeartbeatWatchdog } from '../orchestrator/heartbeat.js';
 import { LoopScheduler } from '../orchestrator/loop-scheduler.js';
 import { buildCliInjectionPreview, PmoOrchestrator } from '../orchestrator/pmo.js';
@@ -128,9 +148,12 @@ export interface DaemonRuntime {
   workerRegistry: WorkerRegistry;
   pmo: PmoOrchestrator;
   loopScheduler: LoopScheduler;
+  waveRunner: WaveRunner;
+  maintenance: WorktreeMaintenance;
   deliveryEngine: DeliveryEngine;
   remoteChannels: RemoteChannelManager;
   autoUpdater: AppAutoUpdater;
+  coopManager: CoopRoomManager;
   close: () => Promise<void>;
 }
 
@@ -202,24 +225,53 @@ export function createDaemonRuntime(options: {
     seedDemoData: options.seedDemoData,
   });
 
+  const access = new Access(db, options.paths.dataDir);
+  const store = new CollaborationStore(db);
+  ensurePeerTables(db);
   const app = express();
-  app.use(localAccessGuard);
-  app.use(cors({ origin: (origin, callback) => callback(null, isAllowedOrigin(origin)) }));
+  app.use((req, res, next) => {
+    if (isAllowedControlRequest(req) || isAuthenticatedPeerRequest(req, db)) {
+      next();
+    } else {
+      res.status(403).json({ error: 'CoveStack daemon only accepts requests from local clients' });
+    }
+  });
+  app.use(cors({ origin: (origin, callback) => callback(null, isAllowedControlOrigin(origin)) }));
   app.use(express.json({ limit: '25mb' }));
 
   const server = http.createServer(app);
+  const actors=new WeakMap<WebSocket,ActorIdentity>();
+  const upgrades=new WeakMap<http.IncomingMessage,ActorIdentity>();
   const wss = new WebSocketServer({
     server,
     path: '/ws',
-    verifyClient: (info: { req: http.IncomingMessage }) => isAllowedLocalRequest(info.req),
+    verifyClient: ({req},done) => {
+      if(!isAllowedControlRequest(req)) return done(false,403);
+      const actor=access.actor(req,true);
+      if(!actor) return done(false,401,undefined,{'Content-Type':'application/json'});
+      upgrades.set(req,actor);done(true);
+    },
   });
 
+  wss.on('connection',(ws,req)=>{
+    const actor=upgrades.get(req);
+    if(!actor) return ws.terminate();
+    actors.set(ws,actor);
+  });
+  let coopManagerRef: CoopRoomManager | null = null;
+  let waveRunner: WaveRunner;
   const broadcast = (event: ServerWsEvent) => {
+    if (event.type === 'board:updated') waveRunner?.requestTick();
     const raw = JSON.stringify(event);
     for (const client of wss.clients) {
-      if (client.readyState === WebSocket.OPEN) {
+      if (client.readyState === WebSocket.OPEN && actors.has(client) && access.event(actors.get(client)!,event)) {
         client.send(raw);
       }
+    }
+    if (event.type === 'board:updated') {
+      coopManagerRef?.broadcastBoardToRoomIfHost(event.payload.projectId);
+    } else if (event.type === 'engine:health') {
+      coopManagerRef?.syncLocalOffersIfConnected();
     }
   };
 
@@ -232,7 +284,8 @@ export function createDaemonRuntime(options: {
     broadcast
   );
   const workerRegistry = new WorkerRegistry(broadcast);
-  workerRegistry.registerNode(new LocalWorkerNode(contextManager));
+  const localWorker = new LocalWorkerNode(contextManager, options.paths.localCliSlots);
+  workerRegistry.registerNode(localWorker);
 
   const pmo = new PmoOrchestrator(
     db,
@@ -252,6 +305,11 @@ export function createDaemonRuntime(options: {
   });
   // Persist interrupted running/stalled tasks as 'pending' recovery before clearing orphaned locks
   pmo.markInterruptedRunsForRecovery(Date.now());
+  const boardChanged = (projectId: string) => broadcast({ type: 'board:updated', payload: { projectId } });
+  waveRunner = new WaveRunner(db,
+    (id, prompt, beforeCliStart) => pmo.leadDispatch(id, { prompt, beforeCliStart }),
+    boardChanged, (id, msg) => pmo.notifyPrimaryPmo(id, msg), 2 * (options.paths.localCliSlots ?? 3));
+  const maintenance = new WorktreeMaintenance(db, options.paths.worktreeRoot, pmo.getWriteLock(), boardChanged);
   const remoteChannels = new RemoteChannelManager(db, pmo, options.paths.port, broadcast);
   const loopScheduler = new LoopScheduler(db, pmo, broadcast);
   const deliveryEngine = new DeliveryEngine(
@@ -270,6 +328,28 @@ export function createDaemonRuntime(options: {
     skipAutoStart: options.disableAutoUpdateCheck,
     skipBuild: options.autoUpdateSkipBuild,
   });
+
+  const publishedRuns=new PublishedRuns(store,workerRegistry,pmo.runTokens,broadcast,()=>{
+    const address=server.address(); return address && typeof address==='object'?address.port:options.paths.port;
+  });
+  for(const n of store.nodes()) publishedRuns.worker(n.id);
+  publishedRuns.reconcileActiveRuns();
+  mountCollaboration(app,access,publishedRuns,pmo,id=>{
+    for(const client of wss.clients) if(actors.get(client)?.id===id) client.terminate();
+  }, decision=>void remoteChannels.notifyDecision(decision));
+
+  const coopManager = new CoopRoomManager({
+    localWorker,
+    db,
+    dataDir: options.paths.dataDir,
+    worktreeRoot: options.paths.worktreeRoot,
+    snapshotRoot: options.paths.snapshotRoot,
+    pmo,
+    broadcast,
+    notifyDecision: (decision) => void remoteChannels.notifyDecision(decision),
+  });
+  coopManagerRef = coopManager;
+  mountCoopRoutes({ app, access, coopManager });
 
   // Health
   app.get('/api/health', (_req, res) => {
@@ -400,6 +480,7 @@ export function createDaemonRuntime(options: {
       now
     );
 
+    publishedRuns.worker('local-'+id);
     const sessId = `sess-pmo-${id}`;
     db.prepare(
       `INSERT INTO sessions (id, project_id, title, mode, pmo_role, role_id, status, created_at, updated_at)
@@ -556,10 +637,11 @@ export function createDaemonRuntime(options: {
           .prepare('SELECT * FROM worktrees WHERE project_id = ? ORDER BY created_at DESC')
           .all(req.params.id) as Record<string, unknown>[]
       ).map(mapWorktreeRow),
+      worktreeCollisions: maintenance.collisions.get(req.params.id) ?? [],
       activeRuns: (
         db
           .prepare(
-            `SELECT * FROM task_runs WHERE project_id = ? AND status IN ('running', 'stalled') ORDER BY started_at DESC`
+            `SELECT * FROM task_runs WHERE project_id = ? AND status IN ('queued', 'running', 'stalled') ORDER BY started_at DESC`
           )
           .all(req.params.id) as Record<string, unknown>[]
       ).map(mapTaskRunRow),
@@ -607,7 +689,9 @@ export function createDaemonRuntime(options: {
     const row = db
       .prepare('SELECT * FROM roles WHERE id = ?')
       .get(id) as Record<string, unknown>;
-    res.status(201).json(mapRoleRow(row));
+    const createdRole = mapRoleRow(row);
+    broadcast({ type: 'roles:updated', payload: { roles: pmo.listRoles() } });
+    res.status(201).json(createdRole);
   });
 
   app.patch('/api/roles/:id', (req, res) => {
@@ -646,7 +730,31 @@ export function createDaemonRuntime(options: {
     const row = db
       .prepare('SELECT * FROM roles WHERE id = ?')
       .get(req.params.id) as Record<string, unknown>;
-    res.json(mapRoleRow(row));
+    const updatedRole = mapRoleRow(row);
+    broadcast({ type: 'roles:updated', payload: { roles: pmo.listRoles() } });
+    res.json(updatedRole);
+  });
+
+  app.delete('/api/roles/:id', (req, res) => {
+    const existing = db
+      .prepare('SELECT * FROM roles WHERE id = ?')
+      .get(req.params.id) as Record<string, unknown> | undefined;
+    if (!existing) return res.status(404).json({ error: 'Genie not found' });
+    const role = mapRoleRow(existing);
+    if (role.isCoordinator || role.id === 'role-pmo') {
+      return res.status(400).json({ error: '不能删除总控项目经理 Genie' });
+    }
+    const fallbackRoleId =
+      (db.prepare('SELECT id FROM roles WHERE is_coordinator = 1 LIMIT 1').get() as
+        | { id: string }
+        | undefined)?.id || 'role-pmo';
+    db.prepare('DELETE FROM published_agents WHERE role_id = ?').run(role.id);
+    db.prepare('UPDATE sessions SET role_id = ? WHERE role_id = ?').run(fallbackRoleId, role.id);
+    db.prepare('UPDATE goals SET assigned_role_id = NULL WHERE assigned_role_id = ?').run(role.id);
+    db.prepare('DELETE FROM roles WHERE id = ?').run(role.id);
+    const roles = pmo.listRoles();
+    broadcast({ type: 'roles:updated', payload: { roles } });
+    res.json({ ok: true, deletedId: role.id, roles });
   });
 
   app.get('/api/roles/:id/injection-preview', (req, res) => {
@@ -1072,9 +1180,38 @@ export function createDaemonRuntime(options: {
     res.status(201).json(decision);
   });
 
-  app.post('/api/decisions/:id/resolve', (req, res) => {
+  app.post('/api/decisions/:id/resolve', async (req, res) => {
     const parsed = ResolveDecisionSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
+    const existingRow = db
+      .prepare('SELECT * FROM decisions WHERE id = ?')
+      .get(req.params.id) as Record<string, unknown> | undefined;
+    if (!existingRow) return res.status(404).json({ error: 'Decision not found' });
+    const existingDecision = mapDecisionRow(existingRow);
+
+    if (
+      parsed.data.status === 'approved' &&
+      parsed.data.resolvedOptionId === 'merge_main' &&
+      existingDecision.goalId
+    ) {
+      const coopMatch = coopManager
+        .getState()
+        .assignments.find((a) => a.decisionId === existingDecision.id);
+      if (coopMatch) {
+        try {
+          await coopManager.mergeAssignmentWorktree(existingDecision.goalId);
+          const refreshed = db
+            .prepare('SELECT * FROM decisions WHERE id = ?')
+            .get(req.params.id) as Record<string, unknown>;
+          return res.json(mapDecisionRow(refreshed));
+        } catch (err) {
+          return res.status(409).json({
+            error: err instanceof Error ? err.message : '合并联机隔离分支失败',
+          });
+        }
+      }
+    }
+
     const decision = resolveDecisionRecord(db, broadcast, req.params.id, parsed.data);
     if (!decision) return res.status(404).json({ error: 'Decision not found' });
     if (parsed.data.status === 'approved' && decision.goalId) {
@@ -1218,6 +1355,7 @@ export function createDaemonRuntime(options: {
     const sessRow = db
       .prepare('SELECT goal_id FROM sessions WHERE id = ?')
       .get(req.params.id) as { goal_id: string | null } | undefined;
+    pmo.setSessionPlanSnapshot(req.params.id, items);
     broadcast({
       type: 'run:plan',
       payload: {
@@ -1230,13 +1368,44 @@ export function createDaemonRuntime(options: {
   });
 
   app.post('/api/sessions/:id/cancel', (req, res) => {
-    pmo.clearPendingRecoveryForSession(req.params.id);
+    const sid = req.params.id;
+    pmo.clearPendingRecoveryForSession(sid);
     const runs = db
-      .prepare(`SELECT id FROM task_runs WHERE session_id = ? AND status IN ('running', 'stalled')`)
-      .all(req.params.id) as { id: string }[];
+      .prepare(
+        `SELECT id, goal_id FROM task_runs WHERE session_id = ? AND status IN ('queued', 'running', 'stalled')`
+      )
+      .all(sid) as { id: string; goal_id: string | null }[];
+    const now = Date.now();
     let cancelled = 0;
     for (const r of runs) {
-      if (workerRegistry.cancelRunAnywhere(r.id)) cancelled += 1;
+      const liveAborted = workerRegistry.cancelRunAnywhere(r.id);
+      if (liveAborted) {
+        cancelled += 1;
+      } else {
+        db.prepare(
+          `UPDATE task_runs SET status = 'cancelled', finished_at = ?, error = 'cancelled' WHERE id = ?`
+        ).run(now, r.id);
+        cancelled += 1;
+      }
+      if (r.goal_id) {
+        db.prepare(
+          `UPDATE goals SET active_run_id = NULL, runtime_health = 'idle', updated_at = ? WHERE id = ? AND active_run_id = ?`
+        ).run(now, r.goal_id, r.id);
+      }
+    }
+    db.prepare(
+      `UPDATE pmo_incidents SET status = 'resolved', updated_at = ? WHERE session_id = ? AND status = 'open'`
+    ).run(now, sid);
+    db.prepare(
+      `UPDATE sessions SET status = 'idle', external_session_id = NULL, updated_at = ? WHERE id = ?`
+    ).run(now, sid);
+    const updatedSessRow = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sid) as
+      | Record<string, unknown>
+      | undefined;
+    if (updatedSessRow) {
+      const updatedSess = mapSessionRow(updatedSessRow);
+      broadcast({ type: 'session:updated', payload: { session: updatedSess } });
+      broadcast({ type: 'board:updated', payload: { projectId: updatedSess.projectId } });
     }
     res.json({ ok: true, cancelled });
   });
@@ -1310,7 +1479,7 @@ export function createDaemonRuntime(options: {
       .get(req.params.id) as { id: string; project_id: string } | undefined;
     if (!existing) return res.status(404).json({ error: 'Session not found' });
     const runs = db
-      .prepare(`SELECT id FROM task_runs WHERE session_id = ? AND status IN ('running', 'stalled')`)
+      .prepare(`SELECT id FROM task_runs WHERE session_id = ? AND status IN ('queued', 'running', 'stalled')`)
       .all(req.params.id) as { id: string }[];
     for (const r of runs) {
       workerRegistry.cancelRunAnywhere(r.id);
@@ -1560,6 +1729,7 @@ export function createDaemonRuntime(options: {
       commitMessage?: string;
       decisionId?: string;
       sessionId?: string;
+      autoStash?: boolean;
     };
     const isAgentActor = req.headers['x-cove-actor'] === 'agent';
 
@@ -1596,40 +1766,205 @@ export function createDaemonRuntime(options: {
           worktreeId: wtId,
           repoPath: project.repoPath,
           commitMessage: typeof body.commitMessage === 'string' ? body.commitMessage : undefined,
+          autoStash: body.autoStash === true,
         })
       );
+      const stashNote = result.autoStashed
+        ? result.stashRestored
+          ? '（已自动暂存并恢复本地未提交改动）'
+          : '（本地未提交改动已安全保留在 git stash 中，避免冲突覆盖）'
+        : '';
       pmo.notifyPrimaryPmo(
         project.id,
-        `✅ Worktree 分支 \`${result.mergedBranch}\` 已合并回本地 \`${result.targetBranch}\` (${result.commitSha})。`,
-        { worktreeId: wtId, goalId: wt.goalId ?? null, event: 'worktree_merged' }
+        `分支 \`${result.mergedBranch}\` 已合并至本地 \`${result.targetBranch}\` (${result.commitSha})${stashNote}`,
+        {
+          worktreeId: wtId,
+          branchName: result.mergedBranch,
+          targetBranch: result.targetBranch,
+          commitSha: result.commitSha,
+          goalId: wt.goalId ?? null,
+          event: 'worktree_merged',
+        }
       );
       broadcast({ type: 'board:updated', payload: { projectId: project.id } });
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Merge failed';
+      const isDirtyHost = /主工作区存在未提交改动/.test(msg);
       pmo.notifyPrimaryPmo(
         project.id,
-        `⚠️ Worktree 分支 \`${wt.branchName}\` 合并到本地失败或出现冲突：${msg}`,
-        { worktreeId: wtId, goalId: wt.goalId ?? null, event: 'worktree_conflict' }
+        `分支 \`${wt.branchName}\` 暂未直接合并：${msg}`,
+        {
+          worktreeId: wtId,
+          branchName: wt.branchName,
+          goalId: wt.goalId ?? null,
+          reason: isDirtyHost ? 'dirty_host' : 'merge_conflict',
+          detail: msg,
+          event: 'worktree_conflict',
+        }
       );
-      res.status(409).json({ error: msg });
+      res.status(409).json({ error: msg, reason: isDirtyHost ? 'dirty_host' : 'merge_conflict' });
     }
   });
 
+  const BUILTIN_ENGINE_IDS = new Set(['claude', 'codex', 'gemini', 'catpaw', 'dsh', 'mock']);
+
   // Engines & Quota
   app.get('/api/engines', (_req, res) => {
-    res.json(listEngines(db));
+    res.json(sanitizeEnginesForClient(listEngines(db)));
   });
 
   app.post('/api/engines/check', async (_req, res) => {
     const engines = await checkAllEngines(db, broadcast);
-    res.json(engines);
+    res.json(sanitizeEnginesForClient(engines));
+  });
+
+  app.post('/api/engines/probe-api', async (req, res) => {
+    const actor = access.actor(req);
+    if (!actor || actor.kind !== 'owner') {
+      return res.status(403).json({ error: '仅工作区管理员可测试或配置直连 API 密钥' });
+    }
+    const parsed = ProbeApiEngineSchema.safeParse(req.body);
+    if (!parsed.success) return sendZodError(res, parsed.error);
+    const d = parsed.data;
+    const existingEngine = d.engineId ? getEngineById(db, d.engineId) : null;
+    const result = await probeApiConnection({
+      apiFormat: d.apiFormat,
+      baseUrl: d.baseUrl,
+      apiKey: d.apiKey,
+      apiKeyEnv: d.apiKeyEnv,
+      existingEngine,
+      model: d.model,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/engines/autoconnect-api', async (req, res) => {
+    const actor = access.actor(req);
+    if (!actor || actor.kind !== 'owner') {
+      return res.status(403).json({ error: '仅工作区管理员可添加或修改直连 API 密钥' });
+    }
+    const parsed = AutoConnectApiEngineSchema.safeParse(req.body);
+    if (!parsed.success) return sendZodError(res, parsed.error);
+
+    const discovered = await autoDiscoverApiConnection({
+      apiKey: parsed.data.apiKey,
+      baseUrl: parsed.data.baseUrl,
+    });
+    if (!discovered.ok || !discovered.baseUrl || !discovered.apiFormat || !discovered.defaultModel) {
+      return res.json({
+        ok: false,
+        needBaseUrl: Boolean(discovered.needBaseUrl),
+        latencyMs: discovered.latencyMs,
+        message: discovered.message,
+      });
+    }
+
+    let targetId = parsed.data.engineId?.trim() || '';
+    const existing = targetId ? getEngineById(db, targetId) : null;
+
+    const envVars: Record<string, string> = {
+      COVE_API_FORMAT: discovered.apiFormat,
+      COVE_API_BASE_URL: discovered.baseUrl,
+      ...(discovered.apiKey ? { COVE_API_KEY: discovered.apiKey } : {}),
+    };
+    const models =
+      discovered.availableModels && discovered.availableModels.length > 0
+        ? discovered.availableModels
+        : [discovered.defaultModel];
+    const providerLabel = discovered.providerName || 'Direct API';
+    const customAlias = parsed.data.alias?.trim() || '';
+
+    if (existing) {
+      targetId = existing.id;
+      const nextName = customAlias || existing.name || providerLabel;
+      const healthMsg = `${providerLabel} 直连就绪 · 默认 ${discovered.defaultModel}`;
+      db.prepare(
+        `UPDATE engines SET
+          name = ?, binary_path = ?, default_model = ?, available_models = ?,
+          args_template = ?, env_vars = ?, health_status = 'ok', health_message = ?, fix_hint = NULL
+         WHERE id = ?`
+      ).run(
+        nextName,
+        discovered.baseUrl,
+        discovered.defaultModel,
+        JSON.stringify(models),
+        discovered.apiFormat,
+        JSON.stringify(envVars),
+        healthMsg,
+        targetId
+      );
+    } else {
+      const baseId = (discovered.idPrefix || 'direct-api')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 36);
+      targetId = baseId || 'direct-api';
+      let suffix = 1;
+      while (getEngineById(db, targetId)) {
+        suffix += 1;
+        targetId = `${baseId}-${suffix}`;
+      }
+      const displayName =
+        customAlias || (suffix > 1 ? `${providerLabel} #${suffix}` : providerLabel);
+      const healthMsg = `${providerLabel} 直连就绪 · 默认 ${discovered.defaultModel}`;
+      db.prepare(
+        `INSERT INTO engines (
+          id, name, type, binary_path, default_model, default_effort,
+          available_models, available_efforts, args_template, env_vars,
+          health_status, health_message, window_3h_limit_tokens, window_7d_limit_tokens
+        ) VALUES (?, ?, 'api', ?, ?, 'medium', ?, ?, ?, ?, 'ok', ?, 1000000, 10000000)`
+      ).run(
+        targetId,
+        displayName,
+        discovered.baseUrl,
+        discovered.defaultModel,
+        JSON.stringify(models),
+        JSON.stringify(['low', 'medium', 'high']),
+        discovered.apiFormat,
+        JSON.stringify(envVars),
+        healthMsg
+      );
+    }
+
+    const updatedEngines = listEngines(db);
+    broadcast({
+      type: 'engine:health',
+      payload: { engines: sanitizeEnginesForClient(updatedEngines) },
+    });
+    const saved = getEngineById(db, targetId);
+    res.json({
+      ok: true,
+      engine: saved ? sanitizeEngineForClient(saved) : null,
+      providerName: saved?.name || providerLabel,
+      defaultModel: discovered.defaultModel,
+      availableModels: models,
+      latencyMs: discovered.latencyMs,
+      message: discovered.message,
+    });
+  });
+
+  mountPeerAndProfileRoutes({
+    localWorker,
+    app,
+    db,
+    access,
+    dataDir: options.paths.dataDir,
+    broadcast,
   });
 
   app.post('/api/engines', async (req, res) => {
+    const actor = access.actor(req);
+    if (!actor || actor.kind !== 'owner') {
+      return res.status(403).json({ error: '仅工作区管理员可添加引擎' });
+    }
     const parsed = CreateGenericEngineSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
     const d = parsed.data;
+    if (getEngineById(db, d.id)) {
+      return res.status(409).json({ error: `引擎 ID「${d.id}」已存在，请更换唯一标识` });
+    }
     db.prepare(
       `INSERT INTO engines (
         id, name, type, binary_path, default_model, default_effort,
@@ -1651,15 +1986,39 @@ export function createDaemonRuntime(options: {
       d.window7dLimitTokens
     );
     await checkAllEngines(db, broadcast);
-    res.status(201).json(getEngineById(db, d.id));
+    const created = getEngineById(db, d.id);
+    res.status(201).json(created ? sanitizeEngineForClient(created) : null);
   });
 
   app.patch('/api/engines/:id', async (req, res) => {
+    const actor = access.actor(req);
+    if (!actor || actor.kind !== 'owner') {
+      return res.status(403).json({ error: '仅工作区管理员可修改引擎配置' });
+    }
     const parsed = UpdateEngineSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
     const existing = getEngineById(db, req.params.id);
     if (!existing) return res.status(404).json({ error: 'Engine not found' });
     const d = parsed.data;
+
+    let mergedEnv: Record<string, string> = { ...(existing.envVars ?? {}) };
+    if (d.envVars !== undefined) {
+      const nextEnv = { ...d.envVars };
+      delete nextEnv.COVE_API_KEY_SET;
+      delete nextEnv.COVE_API_KEY_HINT;
+      if (nextEnv.COVE_CLEAR_API_KEY === '1') {
+        delete nextEnv.COVE_CLEAR_API_KEY;
+        delete nextEnv.COVE_API_KEY;
+        mergedEnv = nextEnv;
+      } else {
+        const preservedKey = existing.envVars?.COVE_API_KEY;
+        if (!nextEnv.COVE_API_KEY && preservedKey) {
+          nextEnv.COVE_API_KEY = preservedKey;
+        }
+        mergedEnv = nextEnv;
+      }
+    }
+
     db.prepare(
       `UPDATE engines SET
         name = ?, binary_path = ?, default_model = ?, default_effort = ?,
@@ -1674,13 +2033,46 @@ export function createDaemonRuntime(options: {
       JSON.stringify(d.availableModels ?? existing.availableModels),
       JSON.stringify(d.availableEfforts ?? existing.availableEfforts),
       d.argsTemplate !== undefined ? d.argsTemplate : existing.argsTemplate ?? null,
-      JSON.stringify(d.envVars ?? existing.envVars ?? {}),
+      JSON.stringify(mergedEnv),
       d.window3hLimitTokens ?? existing.window3hLimitTokens,
       d.window7dLimitTokens ?? existing.window7dLimitTokens,
       req.params.id
     );
     await checkAllEngines(db, broadcast);
-    res.json(getEngineById(db, req.params.id));
+    const updated = getEngineById(db, req.params.id);
+    res.json(updated ? sanitizeEngineForClient(updated) : null);
+  });
+
+  app.delete('/api/engines/:id', async (req, res) => {
+    const actor = access.actor(req);
+    if (!actor || actor.kind !== 'owner') {
+      return res.status(403).json({ error: '仅工作区管理员可移除自定义引擎' });
+    }
+    const targetId = String(req.params.id);
+    if (BUILTIN_ENGINE_IDS.has(targetId)) {
+      return res.status(400).json({ error: '内置默认引擎不可删除' });
+    }
+    const existing = getEngineById(db, targetId);
+    if (!existing) return res.status(404).json({ error: 'Engine not found' });
+
+    const activeRun = db
+      .prepare(
+        `SELECT 1 FROM task_runs WHERE engine_id = ? AND status IN ('queued', 'running', 'stalled') LIMIT 1`
+      )
+      .get(targetId);
+    if (activeRun) {
+      return res.status(409).json({ error: '该引擎仍有运行中的任务，请先等待结束或停止任务' });
+    }
+
+    db.prepare(
+      `UPDATE roles SET primary_engine_id = 'claude', primary_model = 'claude-sonnet-4-6' WHERE primary_engine_id = ?`
+    ).run(targetId);
+    db.prepare('DELETE FROM usage_events WHERE engine_id = ?').run(targetId);
+    db.prepare('DELETE FROM task_runs WHERE engine_id = ?').run(targetId);
+    db.prepare('DELETE FROM engines WHERE id = ?').run(targetId);
+
+    const engines = await checkAllEngines(db, broadcast);
+    res.json({ ok: true, id: targetId, engines: sanitizeEnginesForClient(engines) });
   });
 
   app.get('/api/quota', (_req, res) => {
@@ -1764,7 +2156,9 @@ export function createDaemonRuntime(options: {
         item.roleId
       );
     }
-    res.json({ ok: true, roles: pmo.listRoles() });
+    const roles = pmo.listRoles();
+    broadcast({ type: 'roles:updated', payload: { roles } });
+    res.json({ ok: true, roles });
   });
 
   app.get('/api/workers', (_req, res) => {
@@ -1898,6 +2292,180 @@ export function createDaemonRuntime(options: {
       return res.status(404).json({ error: 'Attachment not found' });
     }
     res.sendFile(filePath);
+  });
+
+  // Local Asset & file:// Bridge (OpenCode / Tauri Asset Protocol style, owner-only)
+  const SENSITIVE_LOCAL_PATH_RE =
+    /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.secrets)(?:\/|$)|\/owner\.key$|\/id_(?:rsa|ed25519|ecdsa|dsa)(?:\.|$)|\/\.env(?:\.|$)|\/\.netrc$|\/\.npmrc$/i;
+
+  function resolveSafeLocalAssetPath(rawInput: unknown): { realPath: string; stat: fs.Stats } | null {
+    if (typeof rawInput !== 'string') return null;
+    let raw = rawInput.trim();
+    if (!raw) return null;
+    const hashIdx = raw.indexOf('#');
+    if (hashIdx >= 0) raw = raw.slice(0, hashIdx);
+    const qIdx = raw.indexOf('?');
+    if (qIdx >= 0 && raw.startsWith('file://')) raw = raw.slice(0, qIdx);
+
+    if (raw.startsWith('file://')) {
+      try {
+        raw = decodeURIComponent(new URL(raw).pathname);
+      } catch {
+        raw = decodeURIComponent(raw.replace(/^file:\/+/, '/'));
+      }
+    } else {
+      try {
+        if (/%[0-9A-Fa-f]{2}/.test(raw)) raw = decodeURIComponent(raw);
+      } catch {
+        // keep raw as-is if malformed percent sequence
+      }
+    }
+    if (raw.startsWith('~/')) {
+      raw = path.join(os.homedir(), raw.slice(2));
+    }
+    if (!path.isAbsolute(raw)) return null;
+    const normalized = path.resolve(raw);
+    if (SENSITIVE_LOCAL_PATH_RE.test(normalized.replace(/\\/g, '/'))) return null;
+    if (!fs.existsSync(normalized)) return null;
+
+    let realPath: string;
+    let stat: fs.Stats;
+    try {
+      realPath = fs.realpathSync(normalized);
+      stat = fs.statSync(realPath);
+    } catch {
+      return null;
+    }
+    if (SENSITIVE_LOCAL_PATH_RE.test(realPath.replace(/\\/g, '/'))) return null;
+
+    const projectRoots = (
+      db.prepare('SELECT repo_path FROM projects').all() as Array<{ repo_path: string }>
+    )
+      .map((r) => r.repo_path)
+      .filter(Boolean);
+    const allowedRoots = [
+      os.homedir(),
+      os.tmpdir(),
+      options.paths.dataDir,
+      '/tmp',
+      '/private/tmp',
+      '/var/folders',
+      '/private/var/folders',
+      ...projectRoots,
+    ]
+      .map((root) => {
+        try {
+          return fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+        } catch {
+          return path.resolve(root);
+        }
+      });
+
+    const inAllowedRoot = allowedRoots.some(
+      (root) => realPath === root || realPath.startsWith(root + path.sep)
+    );
+    if (!inAllowedRoot) return null;
+    return { realPath, stat };
+  }
+
+  const localThumbCacheDir = path.join(os.tmpdir(), 'coveworker-local-thumbs');
+  const pendingThumbJobs = new Map<string, Promise<string>>();
+
+  async function resolveInlinePreviewPath(realPath: string, stat: fs.Stats): Promise<string> {
+    if (
+      process.platform !== 'darwin' ||
+      stat.size < 360 * 1024 ||
+      !/\.(?:png|jpe?g)$/i.test(realPath)
+    ) {
+      return realPath;
+    }
+    const ext = path.extname(realPath).toLowerCase() === '.png' ? '.png' : '.jpg';
+    const digestKey = createHash('sha1')
+      .update(`${realPath}:${stat.size}:${Math.floor(stat.mtimeMs)}`)
+      .digest('hex')
+      .slice(0, 20);
+    fs.mkdirSync(localThumbCacheDir, { recursive: true });
+    const thumbPath = path.join(localThumbCacheDir, `${digestKey}${ext}`);
+    if (fs.existsSync(thumbPath)) return thumbPath;
+
+    const existingJob = pendingThumbJobs.get(thumbPath);
+    if (existingJob) return existingJob;
+
+    const job = (async () => {
+      const tmpOut = `${thumbPath}.${process.pid}.tmp${ext}`;
+      try {
+        await execFileAsync('/usr/bin/sips', ['-Z', '1440', realPath, '--out', tmpOut], {
+          timeout: 8000,
+        });
+        if (fs.existsSync(tmpOut)) {
+          fs.renameSync(tmpOut, thumbPath);
+          return thumbPath;
+        }
+      } catch {
+        try {
+          if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+        } catch {
+          // ignore temp cleanup failure
+        }
+      }
+      return realPath;
+    })().finally(() => {
+      pendingThumbJobs.delete(thumbPath);
+    });
+
+    pendingThumbJobs.set(thumbPath, job);
+    return job;
+  }
+
+  app.get('/api/local-file', async (req, res) => {
+    const resolved = resolveSafeLocalAssetPath(req.query.path);
+    if (!resolved || resolved.stat.isDirectory()) {
+      return res.status(404).json({ error: 'Local asset not found or restricted' });
+    }
+    const useThumb = req.query.thumb === '1';
+    const sendTarget = useThumb
+      ? await resolveInlinePreviewPath(resolved.realPath, resolved.stat)
+      : resolved.realPath;
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(sendTarget);
+  });
+
+  app.post('/api/local-file/open', async (req, res) => {
+    const rawPath = (req.body as { path?: unknown; reveal?: unknown } | undefined)?.path;
+    const reveal = Boolean((req.body as { reveal?: unknown } | undefined)?.reveal);
+    const resolved = resolveSafeLocalAssetPath(rawPath);
+    if (!resolved) {
+      return res.status(404).json({ error: '本地文件不存在或路径受保护' });
+    }
+    const isPreviewableMedia = /\.(?:png|jpe?g|webp|gif|svg|mp4|mov|webm|m4v|mp3|wav|m4a|pdf|html?)$/i.test(
+      resolved.realPath
+    );
+    const shouldReveal = reveal || resolved.stat.isDirectory() || !isPreviewableMedia;
+    try {
+      if (process.platform === 'darwin') {
+        await execFileAsync('open', shouldReveal ? ['-R', resolved.realPath] : [resolved.realPath]);
+      } else if (process.platform === 'win32') {
+        await execFileAsync('explorer', [
+          shouldReveal ? `/select,${resolved.realPath}` : resolved.realPath,
+        ]);
+      } else {
+        const target = resolved.stat.isDirectory()
+          ? resolved.realPath
+          : shouldReveal
+            ? path.dirname(resolved.realPath)
+            : resolved.realPath;
+        await execFileAsync('xdg-open', [target]);
+      }
+      res.json({
+        ok: true,
+        realPath: resolved.realPath,
+        action: shouldReveal ? 'revealed' : 'opened',
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '打开本地文件失败',
+      });
+    }
   });
 
   // Tabbit Browser Automation (/api/tabbit/*)
@@ -2283,6 +2851,45 @@ export function createDaemonRuntime(options: {
   });
 
   app.all('/mcp', async (req, res) => {
+    const raw=req.query.mcpToken ?? (req.headers.authorization===undefined ? undefined : /^Bearer (cove_run_\S+)$/.exec(req.headers.authorization)?.[1] || '');
+    const scope=typeof raw==='string'?pmo.runTokens.active.get(raw):undefined;
+    if(raw!==undefined ? !scope : (!loopback(req) || process.env.COVE_STRICT_MCP_AUTH==='1'))
+      return res.status(401).json({error:unauthorized});
+    const allowedTools = scope
+      ? scope.published
+        ? publishedReadTools
+        : scope.permission === 'read_only' && !scope.allowOrchestration
+          ? readTools
+          : undefined
+      : undefined;
+    if(scope) {
+      const forbidden=()=>res.status(403).json({jsonrpc:'2.0',id:req.body?.id??null,error:{code:-32003,message:'Outside run scope'}});
+      if(Array.isArray(req.body)) return forbidden();
+      const args=req.body?.params?.arguments || {};
+      const tool=req.body?.params?.name;
+      for(const value of [req.query.projectId,req.headers['x-cove-project-id'],args.projectId])
+        if(value!==undefined && value!==scope.projectId) return forbidden();
+      for(const value of [req.query.sessionId,req.headers['x-cove-session-id'],args.sessionId,args.parentSessionId])
+        if(value!==undefined && value!==scope.sessionId) return forbidden();
+      if (scope.goalId) {
+        if ((args.goalId && args.goalId !== scope.goalId) || (args.linkedGoalId && args.linkedGoalId !== scope.goalId)) {
+          return forbidden();
+        }
+      } else {
+        for (const gid of [args.goalId, args.linkedGoalId]) {
+          if (gid) {
+            const gRow = store.row('SELECT project_id FROM goals WHERE id=?', gid);
+            if (gRow?.project_id && gRow.project_id !== scope.projectId) return forbidden();
+          }
+        }
+      }
+      if(req.body?.method==='tools/call' && allowedTools && !allowedTools.has(tool)) return forbidden();
+      if(args.artifactId && !store.row('SELECT 1 FROM tool_artifacts a JOIN task_runs r ON a.run_id=r.id WHERE a.id=? AND r.session_id=?',
+        String(args.artifactId).replace(/^#/,''),scope.sessionId)) return forbidden();
+      if(args.childSessionId && !store.row('SELECT 1 FROM sessions WHERE id=? AND parent_session_id=? AND project_id=?',args.childSessionId,scope.sessionId,scope.projectId)) return forbidden();
+      if(args.loopId && !store.row('SELECT 1 FROM loop_jobs WHERE id=? AND session_id=?',args.loopId,scope.sessionId)) return forbidden();
+      if(args.ideaId && !store.row('SELECT 1 FROM ideas WHERE id=? AND project_id=?',args.ideaId,scope.projectId)) return forbidden();
+    }
     if (req.method !== 'POST') {
       res.status(405).json({
         jsonrpc: '2.0',
@@ -2296,16 +2903,17 @@ export function createDaemonRuntime(options: {
     const rawDepth = Number(req.query.spawnDepth || req.headers['x-cove-spawn-depth'] || '0');
     const mcpServer = createCoveMcpServer({
       daemonUrl: `http://127.0.0.1:${activePort}`,
-      defaultProjectId:
+      allowedTools, internalKey:access.ownerKey, memberId:scope?.memberId || undefined,
+      defaultProjectId:scope?.projectId ||
         (typeof req.query.projectId === 'string' && req.query.projectId) ||
         (typeof req.headers['x-cove-project-id'] === 'string' ? req.headers['x-cove-project-id'] : undefined),
-      defaultSessionId:
+      defaultSessionId:scope?.sessionId ||
         (typeof req.query.sessionId === 'string' && req.query.sessionId) ||
         (typeof req.headers['x-cove-session-id'] === 'string' ? req.headers['x-cove-session-id'] : undefined),
-      defaultGoalId:
+      defaultGoalId:scope ? scope.goalId || undefined :
         (typeof req.query.goalId === 'string' && req.query.goalId) ||
         (typeof req.headers['x-cove-goal-id'] === 'string' ? req.headers['x-cove-goal-id'] : undefined),
-      spawnDepth: Number.isFinite(rawDepth) ? rawDepth : 0,
+      spawnDepth: scope ? scope.spawnDepth || 0 : Number.isFinite(rawDepth) ? rawDepth : 0,
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -2341,6 +2949,8 @@ export function createDaemonRuntime(options: {
     });
   }
 
+  waveRunner.start();
+  maintenance.start();
   heartbeatWatchdog.start();
   remoteChannels.start();
   loopScheduler.start();
@@ -2370,16 +2980,23 @@ export function createDaemonRuntime(options: {
     workerRegistry,
     pmo,
     loopScheduler,
+    waveRunner,
+    maintenance,
     deliveryEngine,
     remoteChannels,
     autoUpdater,
+    coopManager,
     close: async () => {
+      await coopManager.leaveRoom(false);
       pmo.dispose();
       pmo.markGracefulShutdownInterruptedRuns();
+      localWorker.stop();
+      await Promise.all([waveRunner.stop(), maintenance.stop()]);
       heartbeatWatchdog.stop();
       remoteChannels.stop();
       loopScheduler.stop();
       autoUpdater.stop();
+      await publishedRuns.close();
       for (const client of wss.clients) {
         client.terminate();
       }

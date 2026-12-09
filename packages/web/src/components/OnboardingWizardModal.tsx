@@ -16,6 +16,7 @@ import type { EngineConfig } from '@coveworker/shared';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
 import { MascotAvatar } from './MascotAvatar';
+import { EngineBrandIcon, resolveEngineVendor } from './ui/EngineBrandIcon';
 
 const INSTALL_HINTS: Record<string, { command: string; canAutoInstall: boolean; note: string }> = {
   claude: {
@@ -160,46 +161,46 @@ export const OnboardingWizardModal: React.FC = () => {
         {/* Top Stepper Header */}
         <div className="flex items-center justify-between border-b border-[var(--cw-border)] px-6 py-4">
           <div className="flex items-center gap-3">
-            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)] text-[var(--cw-text-muted)]">
               {setupWizardStep === 1 ? <Cpu className="h-4 w-4" /> : <Wand2 className="h-4 w-4" />}
             </span>
             <div>
               <h2 className="text-sm font-semibold text-[var(--cw-text)]">
                 {setupWizardStep === 1
-                  ? 'CLI 引擎自动检测与安装'
-                  : '智能打造 Genies · 模型组合推荐'}
+                  ? '编码引擎检测与配置'
+                  : '智能打造 Genies 模型组合'}
               </h2>
               <p className="text-[11px] text-[var(--cw-text-muted)]">
                 {setupWizardStep === 1
-                  ? `已检测到 ${okCount} / ${realEngines.length} 个本机可用 CLI，缺失项支持一键安装`
-                  : `基于本机 ${onlineEnginesCount} 个在线 CLI 的真实模型强项自动搭配团队`}
+                  ? `已就绪 ${okCount} / ${realEngines.length} 个引擎，支持本机 CLI、直连 API 与远程 SSH 节点`
+                  : `基于当前 ${onlineEnginesCount} 个已就绪引擎自动匹配各工程角色`}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="cw-soft-card flex items-center gap-1 rounded-full p-1 text-[11px]">
+            <div className="cw-soft-card flex items-center gap-1 rounded-lg p-1 text-[11px]">
               <button
                 type="button"
                 onClick={() => setSetupWizardStep(1)}
-                className={`rounded-full px-3 py-1 transition ${
+                className={`rounded-md px-3 py-1 transition ${
                   setupWizardStep === 1
-                    ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
+                    ? 'bg-[var(--cw-surface-strong)] font-medium text-[var(--cw-text)] shadow-xs'
                     : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
                 }`}
               >
-                1. CLI 检测与安装
+                1. 引擎检测
               </button>
               <button
                 type="button"
                 onClick={() => setSetupWizardStep(2)}
-                className={`rounded-full px-3 py-1 transition ${
+                className={`rounded-md px-3 py-1 transition ${
                   setupWizardStep === 2
-                    ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
+                    ? 'bg-[var(--cw-surface-strong)] font-medium text-[var(--cw-text)] shadow-xs'
                     : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
                 }`}
               >
-                2. 智能打造 Genies
+                2. 角色模型匹配
               </button>
             </div>
             <button
@@ -218,7 +219,7 @@ export const OnboardingWizardModal: React.FC = () => {
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <span className="text-xs text-[var(--cw-text-muted)]">
-                  CoveStack 通过本机无头 CLI 调度各家大模型，无需重复填写 API Key。
+                  可直接使用本机已登录 CLI，也可在「设置 → 引擎与节点」添加直连 API 或远程 SSH 托管机器
                 </span>
                 <button
                   type="button"
@@ -245,37 +246,53 @@ export const OnboardingWizardModal: React.FC = () => {
                       className="cw-soft-card flex flex-col justify-between gap-2.5 rounded-2xl p-4"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-semibold">{eng.name}</span>
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                                isOk
-                                  ? 'bg-emerald-500/15 text-emerald-400'
-                                  : isWarn
-                                    ? 'bg-amber-500/15 text-amber-400'
-                                    : 'bg-slate-500/20 text-slate-400'
-                              }`}
-                            >
-                              {isOk ? (
-                                <CheckCircle2 className="h-3 w-3" />
-                              ) : (
-                                <AlertTriangle className="h-3 w-3" />
-                              )}
-                              {isOk
-                                ? '已就绪'
-                                : eng.healthStatus === 'signedout'
-                                  ? '未登录'
-                                  : eng.healthStatus === 'rate_limited'
-                                    ? '限流冷却'
-                                    : eng.healthStatus === 'broken'
-                                      ? '环境异常'
-                                      : '未安装'}
-                            </span>
+                        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface)] text-[var(--cw-text)]">
+                            <EngineBrandIcon
+                              vendor={resolveEngineVendor({
+                                id: eng.id,
+                                type: eng.type,
+                                name: eng.name,
+                                baseUrl: eng.binaryPath,
+                              })}
+                              size={18}
+                            />
                           </div>
-                          <div className="mt-1 font-mono text-[11px] text-[var(--cw-text-faint)]">
-                            {eng.binaryPath}
-                            {eng.version ? ` · ${eng.version}` : ''}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-semibold">{eng.name}</span>
+                              <span
+                                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                                  isOk
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                    : isWarn
+                                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                      : 'bg-[var(--cw-surface-strong)] text-[var(--cw-text-muted)]'
+                                }`}
+                              >
+                                {isOk ? (
+                                  <CheckCircle2 className="h-3 w-3" />
+                                ) : (
+                                  <AlertTriangle className="h-3 w-3" />
+                                )}
+                                {isOk
+                                  ? '已就绪'
+                                  : eng.healthStatus === 'signedout'
+                                    ? '未登录'
+                                    : eng.healthStatus === 'rate_limited'
+                                      ? '限流冷却'
+                                      : eng.healthStatus === 'broken'
+                                        ? '环境异常'
+                                        : '未安装'}
+                              </span>
+                            </div>
+                            <div
+                              title={eng.binaryPath}
+                              className="mt-1 truncate font-mono text-[11px] text-[var(--cw-text-faint)]"
+                            >
+                              {eng.binaryPath}
+                              {eng.version ? ` · ${eng.version}` : ''}
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -287,7 +304,7 @@ export const OnboardingWizardModal: React.FC = () => {
                       </div>
 
                       {!isOk && hint && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-black/20 px-3 py-2 text-[11px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-code-bg)] px-3 py-2 text-[11px]">
                           <code className="truncate font-mono text-[var(--cw-text-muted)]">
                             {hint.command}
                           </code>
@@ -313,7 +330,7 @@ export const OnboardingWizardModal: React.FC = () => {
                                 type="button"
                                 disabled={installingId !== null}
                                 onClick={() => void handleInstall(eng)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 py-1 text-[10.5px] font-medium text-sky-300 transition hover:bg-sky-500/30 disabled:opacity-50"
+                                className="inline-flex items-center gap-1 rounded-lg bg-[var(--cw-text)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--cw-bg)] transition hover:opacity-90 disabled:opacity-50"
                               >
                                 <Download className="h-3 w-3" />
                                 {installingId === eng.id ? '安装中…' : '一键安装'}
@@ -346,7 +363,7 @@ export const OnboardingWizardModal: React.FC = () => {
                           onClick={() => setSelectedPresetId(p.id)}
                           className={`rounded-2xl border p-3.5 text-left transition ${
                             active
-                              ? 'border-sky-400/60 bg-sky-500/10'
+                              ? 'border-[var(--cw-text)] bg-[var(--cw-active-pill)]'
                               : 'border-[var(--cw-border)] bg-[var(--cw-surface)] hover:bg-[var(--cw-surface-hover)]'
                           }`}
                         >
@@ -372,7 +389,7 @@ export const OnboardingWizardModal: React.FC = () => {
                   {activePreset && (
                     <div className="cw-soft-card overflow-hidden rounded-2xl">
                       <div className="border-b border-[var(--cw-border)] px-4 py-2.5 text-[11px] font-medium text-[var(--cw-text-muted)]">
-                        组合明细预览（{activePreset.assignments.length} 位 Genie）
+                        角色引擎分配预览（{activePreset.assignments.length} 个角色）
                       </div>
                       <div className="divide-y divide-[var(--cw-border)]">
                         {activePreset.assignments.map((a) => (
@@ -399,7 +416,7 @@ export const OnboardingWizardModal: React.FC = () => {
                               <span className="rounded-full bg-[var(--cw-surface-hover)] px-2.5 py-0.5 font-mono text-[var(--cw-text)]">
                                 {a.engineName.split(' ')[0]} · {a.model}
                               </span>
-                              <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] text-sky-400">
+                              <span className="rounded-md border border-[var(--cw-border)] px-2 py-0.5 text-[10px] text-[var(--cw-text-muted)]">
                                 {a.effort}
                               </span>
                             </div>
@@ -428,9 +445,9 @@ export const OnboardingWizardModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setSetupWizardStep(2)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cw-active-pill)] px-4 py-1.5 font-medium text-[var(--cw-active-pill-text)] transition hover:opacity-90"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--cw-text)] px-4 py-1.5 font-medium text-[var(--cw-bg)] transition hover:opacity-90"
             >
-              <span>下一步：智能打造 Genies</span>
+              <span>下一步：匹配角色模型</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           ) : (
@@ -438,10 +455,9 @@ export const OnboardingWizardModal: React.FC = () => {
               type="button"
               disabled={applying || !activePreset}
               onClick={() => void handleApplyPreset()}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cw-active-pill)] px-4 py-1.5 font-medium text-[var(--cw-active-pill-text)] transition hover:opacity-90 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--cw-text)] px-4 py-1.5 font-medium text-[var(--cw-bg)] transition hover:opacity-90 disabled:opacity-50"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{applying ? '应用中…' : '一键应用此组合'}</span>
+              <span>{applying ? '应用中…' : '应用此配置'}</span>
             </button>
           )}
         </div>

@@ -2,7 +2,8 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "paths": {
-      "@coveworker/shared": ["../shared/src/index.ts"]
+      "@coveworker/shared": ["../shared/src/index.ts"],
+      "@coveworker/relay": ["../relay/src/index.ts"]
     }
   },
   "include": ["src/**/*.ts", "tests/**/*.ts"]

@@ -7,6 +7,8 @@ import type { WorktreeDiff, WorktreeRecord } from '@coveworker/shared';
 import { buildEnrichedEnv } from '../config.js';
 import { mapWorktreeRow, type DbHandle } from '../db/database.js';
 
+import { findWorktreeCollisions } from './worktree-maintenance.js';
+
 const execFileAsync = promisify(execFile);
 
 async function runGit(cwd: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
@@ -204,11 +206,25 @@ export async function createWorktree(input: CreateWorktreeInput): Promise<Worktr
 
   await runGit(repoPath, ['worktree', 'add', '-b', rawBranch, destDir, baseBranch]);
 
+  // Bootstrap gitignored local environment files (Crystal / Vibe Kanban pattern) so isolated
+  // worktree tests/scripts inherit .env* / .secrets without dirtying git status or diffs.
+  for (const envEntry of ['.env', '.env.local', '.env.development.local', '.env.test.local', '.secrets']) {
+    const srcEnv = path.join(repoPath, envEntry);
+    const dstEnv = path.join(destDir, envEntry);
+    if (!fs.existsSync(srcEnv) || fs.existsSync(dstEnv)) continue;
+    try {
+      await runGit(repoPath, ['check-ignore', '-q', envEntry]);
+      fs.symlinkSync(srcEnv, dstEnv);
+    } catch {
+      // Only link when explicitly gitignored in repoPath so worktree git status stays clean
+    }
+  }
+
   const now = Date.now();
   db.prepare(`
-    INSERT INTO worktrees (id, project_id, goal_id, branch_name, path, base_branch, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
-  `).run(id, projectId, goalId ?? null, rawBranch, destDir, baseBranch, now);
+    INSERT INTO worktrees (id, project_id, goal_id, branch_name, path, base_branch, status, created_at, base_commit_sha)
+    VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+  `).run(id, projectId, goalId ?? null, rawBranch, destDir, baseBranch, now, (await runGit(destDir, ['rev-parse', 'HEAD'])).stdout.trim());
 
   if (goalId) {
     db.prepare('UPDATE goals SET worktree_id = ?, updated_at = ? WHERE id = ?').run(id, now, goalId);
@@ -362,6 +378,7 @@ export interface MergeWorktreeOptions {
   worktreeId: string;
   repoPath: string;
   commitMessage?: string;
+  autoStash?: boolean;
 }
 
 export interface MergeWorktreeResult {
@@ -369,6 +386,8 @@ export interface MergeWorktreeResult {
   mergedBranch: string;
   targetBranch: string;
   commitSha: string;
+  autoStashed?: boolean;
+  stashRestored?: boolean;
 }
 
 export async function mergeWorktreeToLocal(
@@ -383,6 +402,63 @@ export async function mergeWorktreeToLocal(
   const wt = mapWorktreeRow(row);
   if (wt.status !== 'active' || !fs.existsSync(wt.path)) {
     throw new Error('工作树已归档或目录不存在，无法合并');
+  }
+
+  const collisions = await findWorktreeCollisions(opts.db, wt.projectId, wt.id);
+  if (collisions.length) {
+    throw new Error('工作树文件重叠，请先协调改动：' + collisions.slice(0, 10).map(c => c.file).join('、'));
+  }
+
+
+  // Fast-path: if the isolated worktree itself is 100% clean AND at the exact same commit as target HEAD
+  // (e.g. a pure MCP / Genie configuration task with zero repository file edits), archive it cleanly
+  // without blocking on unrelated uncommitted changes in the host checkout.
+  const wtDirty = await runGit(wt.path, ['status', '--porcelain']);
+  if (!wtDirty.stdout.trim()) {
+    const [wtHead, hostHead, targetBranch] = await Promise.all([
+      runGit(wt.path, ['rev-parse', 'HEAD']),
+      runGit(opts.repoPath, ['rev-parse', 'HEAD']),
+      getCurrentBranch(opts.repoPath),
+    ]);
+    if (wtHead.stdout.trim() === hostHead.stdout.trim()) {
+      const shortSha = hostHead.stdout.trim().slice(0, 7);
+      const cleaned = await archiveAndRemoveWorktree({
+        db: opts.db,
+        snapshotRoot: opts.snapshotRoot,
+        worktreeId: wt.id,
+        repoPath: opts.repoPath,
+        deleteBranch: true,
+        reason: 'no-op-clean-worktree',
+      });
+      const now = Date.now();
+      opts.db
+        .prepare('UPDATE goals SET worktree_id = NULL, updated_at = ? WHERE worktree_id = ?')
+        .run(now, wt.id);
+      opts.db
+        .prepare('UPDATE sessions SET worktree_id = NULL, updated_at = ? WHERE worktree_id = ?')
+        .run(now, wt.id);
+      return {
+        worktree: cleaned,
+        mergedBranch: wt.branchName,
+        targetBranch,
+        commitSha: shortSha,
+      };
+    }
+  }
+
+  const hostStatus = await runGit(opts.repoPath, ['status', '--porcelain', '--untracked-files=no']);
+  const hostDirty = Boolean(hostStatus.stdout.trim());
+  if (hostDirty && !opts.autoStash) {
+    throw new Error('主工作区存在未提交改动，为防止污染本地现场已拒绝直接合并，请先提交/暂存主目录改动或改用创建 PR');
+  }
+
+  let stashed = false;
+  if (hostDirty && opts.autoStash) {
+    const stashMsg = `cove-merge-autostash-${wt.id}-${Date.now()}`;
+    const beforeRef = (await runGit(opts.repoPath, ['rev-parse', '-q', '--verify', 'refs/stash']).catch(() => ({ stdout: '' }))).stdout.trim();
+    await runGit(opts.repoPath, ['stash', 'push', '-m', stashMsg]);
+    const afterRef = (await runGit(opts.repoPath, ['rev-parse', '-q', '--verify', 'refs/stash']).catch(() => ({ stdout: '' }))).stdout.trim();
+    stashed = Boolean(afterRef && afterRef !== beforeRef);
   }
 
   // Commit any dirty changes inside the isolated worktree first
@@ -410,8 +486,23 @@ export async function mergeWorktreeToLocal(
     } catch {
       // ignore if merge hadn't started
     }
+    if (stashed) {
+      await runGit(opts.repoPath, ['stash', 'pop']).catch(() => {});
+    }
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(`Worktree 合并至本地分支「${targetBranch}」失败或存在冲突，已安全回滚：${detail}`);
+  }
+
+  let stashRestored = false;
+  if (stashed) {
+    try {
+      await runGit(opts.repoPath, ['stash', 'pop']);
+      stashRestored = true;
+    } catch {
+      // Keep stash entry safe in git stash list if pop conflicts with newly merged code
+      await runGit(opts.repoPath, ['checkout', '--', '.']).catch(() => {});
+      stashRestored = false;
+    }
   }
 
   const { stdout: shaOut } = await runGit(opts.repoPath, ['rev-parse', '--short', 'HEAD']);
@@ -437,5 +528,6 @@ export async function mergeWorktreeToLocal(
     mergedBranch: wt.branchName,
     targetBranch,
     commitSha: shaOut.trim(),
+    ...(stashed ? { autoStashed: true, stashRestored } : {}),
   };
 }

@@ -1,0 +1,12 @@
+name = "covestack-relay"
+main = "cloudflare-worker.ts"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "COVE_ROOMS", class_name = "CoveRoomDurableObject" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CoveRoomDurableObject"]

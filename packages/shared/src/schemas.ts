@@ -289,11 +289,17 @@ export const UploadFileSchema = z.object({
 });
 
 export const LaunchTaskSchema = z.object({
+  publishedAgentId: z.string().min(1).optional(),
+  execNodeId: z.string().min(1).optional(),
+  baseCommitSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i).optional(),
+  syncLocalChanges: z.boolean().optional(),
+  clientRequestId: z.string().min(1).max(256).optional(),
   content: z.string().min(1),
   title: z.string().min(1).max(160).optional(),
   track: GoalTrackSchema.default('main'),
   parentGoalId: z.string().nullable().optional(),
   roleId: z.string().optional(),
+  engineOverride: z.string().optional(),
   modelOverride: z.string().optional(),
   effortOverride: z.string().optional(),
   permissionPreset: z.enum(['auto', 'skip_confirm', 'read_only']).optional(),
@@ -305,8 +311,13 @@ export const SummonGenieSchema = z.object({
 });
 
 export const ChatRequestSchema = z.object({
+  publishedAgentId: z.string().min(1).optional(),
+  execNodeId: z.string().min(1).optional(),
+  baseCommitSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i).optional(),
+  clientRequestId: z.string().min(1).max(256).optional(),
   content: z.string().min(1),
   roleId: z.string().optional(),
+  engineOverride: z.string().optional(),
   modelOverride: z.string().optional(),
   effortOverride: z.string().optional(),
   permissionPreset: z.enum(['auto', 'skip_confirm', 'read_only']).optional(),
@@ -322,7 +333,7 @@ export const CreateGenericEngineSchema = z.object({
     .max(50)
     .regex(/^[a-z0-9-]+$/),
   name: z.string().min(1).max(80),
-  type: z.enum(['claude', 'codex', 'gemini', 'generic']).default('generic'),
+  type: z.enum(['claude', 'codex', 'gemini', 'api', 'generic']).default('generic'),
   binaryPath: z.string().min(1),
   defaultModel: z.string().default('default'),
   defaultEffort: z.string().default('medium'),
@@ -332,6 +343,40 @@ export const CreateGenericEngineSchema = z.object({
   envVars: z.record(z.string()).optional(),
   window3hLimitTokens: z.number().int().positive().default(500000),
   window7dLimitTokens: z.number().int().positive().default(5000000),
+});
+
+export const ProbeApiEngineSchema = z.object({
+  apiFormat: z.enum(['anthropic', 'openai']).default('anthropic'),
+  baseUrl: z.string().url(),
+  apiKey: z.string().optional(),
+  apiKeyEnv: z.string().optional(),
+  engineId: z.string().optional(),
+  model: z.string().min(1),
+});
+
+export const AutoConnectApiEngineSchema = z.object({
+  apiKey: z.string().min(1),
+  baseUrl: z.string().optional(),
+  engineId: z.string().optional(),
+  alias: z.string().max(80).optional(),
+});
+
+export const CreateCliProfileSchema = z.object({
+  type: z.enum(['claude', 'codex', 'gemini']),
+  name: z.string().min(1).max(80),
+});
+
+export const CreatePeerInviteSchema = z.object({
+  engineId: z.string().min(1),
+  alias: z.string().max(80).optional(),
+  publicUrl: z.string().optional(),
+  dailyRunLimit: z.number().int().min(1).max(10000).default(80),
+  dailyTokenLimit: z.number().int().min(1000).max(500_000_000).default(3_000_000),
+});
+
+export const ConnectPeerInviteSchema = z.object({
+  inviteLink: z.string().min(6),
+  alias: z.string().max(80).optional(),
 });
 
 export const UpdateEngineSchema = z.object({
@@ -373,6 +418,70 @@ export const UpdateSessionSchema = z.object({
   archived: z.boolean().optional(),
 });
 
+export const ProbeNodeSchema = z.object({
+  kind: z.enum(['local', 'ssh']).default('ssh'),
+  sshHost: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.@:\[\]-]*$/).optional(),
+  repoPath: z.string().min(1),
+});
+export const CreateNodeSchema = ProbeNodeSchema.extend({
+  name: z.string().min(1).max(100),
+  maxConcurrency: z.number().int().min(1).max(64).default(2),
+});
+export const CreateMemberSchema = z.object({ name: z.string().trim().min(1).max(100) });
+export const RevokeMemberSchema = z.object({ terminateRunning: z.boolean().default(true) });
+export const ShareSessionSchema = z.object({ shared: z.boolean() });
+export const CreatePublishedAgentSchema = z.object({
+  projectId: z.string().min(1),
+  roleId: z.string().min(1),
+  name: z.string().min(1).max(100),
+  description: z.string().default(''),
+  permission: z.enum(['read_only', 'worktree_write']).default('read_only'),
+  allowHandoff: z.boolean().default(true),
+  dailyRunLimit: z.number().int().nonnegative().default(20),
+  dailyTokenLimit: z.number().int().nonnegative().default(600000),
+  enabled: z.boolean().default(true),
+  nodeIds: z.array(z.string()).default([]),
+  memberIds: z.array(z.string()).default([]),
+});
+export const UpdatePublishedAgentSchema = CreatePublishedAgentSchema.omit({ projectId: true }).partial();
+
+const requestId = z.string().min(1).max(256).optional();
+export const DiffFeedbackSchema = z.object({
+  annotations: z.array(z.object({
+    filePath: z.string().min(1),
+    startLine: z.number().int().positive(),
+    endLine: z.number().int().positive().optional(),
+    side: z.enum(['new', 'old']).optional(),
+    snippet: z.string().optional(),
+    comment: z.string().trim().min(1),
+  }).refine(a => a.endLine === undefined || a.endLine >= a.startLine)).min(1).max(50),
+  generalNote: z.string().max(4000).optional(),
+  publishedAgentId: z.string().optional(),
+  roleId: z.string().optional(),
+  clientRequestId: requestId,
+});
+export const HandoffSessionSchema = z.object({
+  targetPublishedAgentId: z.string().min(1).optional(),
+  targetRoleId: z.string().min(1).optional(),
+  targetExecNodeId: z.string().min(1).optional(),
+  handoffNote: z.string().optional(),
+  acceptanceCriteria: z.string().optional(),
+  forkWorktree: z.boolean().optional(),
+  clientRequestId: requestId,
+});
+export const FanoutTaskSchema = z.object({
+  content: z.string().trim().min(1),
+  title: z.string().optional(),
+  baseCommitSha: LaunchTaskSchema.shape.baseCommitSha,
+  clientRequestId: requestId,
+  targets: z.array(z.object({
+    publishedAgentId: z.string().min(1).optional(),
+    roleId: z.string().min(1).optional(),
+    execNodeId: z.string().min(1).optional(),
+    label: z.string().optional(),
+  })).min(2).max(4),
+});
+
 export const SkillTierSchema = z.enum(['base', 'specialized']);
 
 export const UpdateSkillPolicySchema = z.object({
@@ -412,4 +521,54 @@ export const ApplyAppUpdateSchema = z.object({
 export const UpdateAppUpdaterConfigSchema = z.object({
   autoCheckEnabled: z.boolean().optional(),
   checkIntervalMs: z.number().int().min(30_000).max(86_400_000).optional(),
+});
+
+export const CoopGeniePermissionSchema = z.enum(['off', 'ask', 'auto']);
+
+export const CoopHostRoomSchema = z.object({
+  projectId: z.string().min(1),
+  hostName: z.string().trim().min(1).max(60).default('Host'),
+  relayUrl: z.string().trim().optional(),
+  enablePublicTunnel: z.boolean().optional(),
+  passcode: z.string().trim().max(64).optional(),
+  roomCode: z.string().trim().max(24).optional(),
+});
+
+export const CoopJoinRoomSchema = z.object({
+  roomCode: z.string().trim().min(4).max(24),
+  peerName: z.string().trim().min(1).max(60),
+  relayUrl: z.string().trim().min(5),
+  passcode: z.string().trim().max(64).optional(),
+  permissions: z.record(CoopGeniePermissionSchema).optional(),
+  dailyRunLimit: z.number().int().min(1).max(5000).optional(),
+});
+
+export const CoopUpdatePermissionsSchema = z.object({
+  permissions: z.record(CoopGeniePermissionSchema),
+  dailyRunLimit: z.number().int().min(1).max(5000).optional(),
+});
+
+export const CoopRespondApprovalSchema = z.object({
+  approved: z.boolean(),
+});
+
+export const CoopDispatchTaskSchema = z.object({
+  projectId: z.string().min(1),
+  goalId: z.string().optional(),
+  title: z.string().trim().min(1).max(160).optional(),
+  prompt: z.string().trim().min(1),
+  targetPeerId: z.string().min(1),
+  offerId: z.string().min(1),
+  modelOverride: z.string().optional(),
+});
+
+export const CoopClaimGoalSchema = z.object({
+  engineId: z.string().min(1),
+  roleId: z.string().optional(),
+  prompt: z.string().trim().optional(),
+  modelOverride: z.string().optional(),
+});
+
+export const CoopHandoffHostSchema = z.object({
+  targetPeerId: z.string().min(1),
 });

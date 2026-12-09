@@ -102,8 +102,10 @@ export class QuotaTracker {
       const row7d = sumWindow.get(eng.id, now - SEVEN_DAYS_MS) as { total: number };
       const used3h = Number(row3h.total || 0);
       const used7d = Number(row7d.total || 0);
-      const limit3h = Math.max(1, eng.window3hLimitTokens);
-      const limit7d = Math.max(1, eng.window7dLimitTokens);
+      const hasFinite3h = eng.window3hLimitTokens > 0;
+      const hasFinite7d = eng.window7dLimitTokens > 0;
+      const limit3h = hasFinite3h ? eng.window3hLimitTokens : 0;
+      const limit7d = hasFinite7d ? eng.window7dLimitTokens : 0;
 
       return {
         engineId: eng.id,
@@ -112,10 +114,10 @@ export class QuotaTracker {
         status: effectiveStatus,
         window3hUsedTokens: used3h,
         window3hLimitTokens: limit3h,
-        window3hPercent: Math.min(100, Math.round((used3h / limit3h) * 100)),
+        window3hPercent: hasFinite3h ? Math.min(100, Math.round((used3h / limit3h) * 100)) : 0,
         window7dUsedTokens: used7d,
         window7dLimitTokens: limit7d,
-        window7dPercent: Math.min(100, Math.round((used7d / limit7d) * 100)),
+        window7dPercent: hasFinite7d ? Math.min(100, Math.round((used7d / limit7d) * 100)) : 0,
         cooldownUntil: effectiveCooldown,
       };
     });
@@ -128,7 +130,7 @@ export class QuotaTracker {
    */
   resolveEngineForRole(
     role: Role,
-    overrides?: { modelOverride?: string; effortOverride?: string }
+    overrides?: { engineOverride?: string; modelOverride?: string; effortOverride?: string }
   ): EngineResolution {
     const summaries = new Map(this.getQuotaSummaries().map((s) => [s.engineId, s]));
 
@@ -154,6 +156,19 @@ export class QuotaTracker {
       }
       return { ok: true };
     };
+
+    if (overrides?.engineOverride) {
+      const explicitEngine = getEngineById(this.db, overrides.engineOverride);
+      const explicitCheck = isUsable(explicitEngine, true);
+      if (explicitEngine && explicitCheck.ok) {
+        return {
+          engine: explicitEngine,
+          model: overrides.modelOverride || explicitEngine.defaultModel,
+          effort: overrides.effortOverride || role.primaryEffort || explicitEngine.defaultEffort,
+          degraded: false,
+        };
+      }
+    }
 
     const primary = getEngineById(this.db, role.primaryEngineId);
     const primaryCheck = isUsable(primary);

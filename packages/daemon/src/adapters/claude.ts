@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { getDaemonPaths } from '../config.js';
+import { resolveModelProfile } from './model-capabilities.js';
 import type { SubagentTraceInfo } from '@coveworker/shared';
 import {
   detectRateLimitMessage,
@@ -44,8 +48,12 @@ export class ClaudeAdapter implements CliAdapter {
             status: 'signedout',
             binaryPath: bin,
             version,
-            message: 'Claude Code CLI 已安装，但尚未登录',
-            fixHint: '在终端运行 claude auth login 完成登录授权',
+            message: engine.envVars?.COVE_PROFILE_DIR
+              ? '独立订阅分身尚未登录账号'
+              : 'Claude Code CLI 已安装，但尚未登录',
+            fixHint: engine.envVars?.COVE_LOGIN_CMD
+              ? `在终端运行：${engine.envVars.COVE_LOGIN_CMD}`
+              : '在终端运行 claude auth login 完成登录授权',
           };
         }
       } catch {
@@ -81,10 +89,8 @@ export class ClaudeAdapter implements CliAdapter {
       args.push('--model', model);
     }
 
-    const effort = options.effort || options.engine.defaultEffort;
-    if (effort) {
-      args.push('--effort', effort);
-    }
+    const { effort } = resolveModelProfile(options.engine, model, options.effort);
+    if (effort) args.push('--effort', effort);
 
     if (options.systemPrompt) {
       args.push('--append-system-prompt', options.systemPrompt);
@@ -94,13 +100,41 @@ export class ClaudeAdapter implements CliAdapter {
       args.push('--resume', options.resumeSessionId);
     }
 
-    if (options.mcpConfigPath) {
+    if (options.mcpHttpUrl) {
+      args.push(
+        '--mcp-config',
+        JSON.stringify({
+          mcpServers: {
+            coveworker: {
+              type: 'http',
+              url: options.mcpHttpUrl,
+            },
+          },
+        })
+      );
+      args.push('--allowedTools', 'mcp__coveworker__*');
+    } else if (options.mcpConfigPath) {
       args.push('--mcp-config', options.mcpConfigPath);
+      args.push('--allowedTools', 'mcp__coveworker__*');
     }
 
+    const extraFlags = options.extraCliFlags || [];
+    const isRestricted = extraFlags.includes('--restricted');
+    for (const flag of extraFlags) {
+      if (flag && !args.includes(flag)) {
+        args.push(flag);
+      }
+    }
+
+    const uploadsDir = path.join(getDaemonPaths().dataDir, 'uploads');
+    if (fs.existsSync(uploadsDir) && path.resolve(uploadsDir) !== path.resolve(options.cwd)) {
+      args.push('--add-dir', uploadsDir);
+    }
+
+    const isRootUser = typeof process.getuid === 'function' && process.getuid() === 0;
     if (options.permission === 'read_only' || options.permissionPreset === 'read_only') {
       args.push('--permission-mode', 'plan');
-    } else if (options.permissionPreset === 'skip_confirm') {
+    } else if (!isRestricted && !isRootUser) {
       args.push('--dangerously-skip-permissions');
     } else {
       args.push('--permission-mode', 'acceptEdits');
@@ -111,6 +145,7 @@ export class ClaudeAdapter implements CliAdapter {
     let resultError: string | null = null;
     const stderrLines: string[] = [];
     const spawnedSubagents = new Map<string, SubagentTraceInfo>();
+    const toolNamesById = new Map<string, string>();
 
     const code = await spawnLineBuffered({
       binary: bin,
@@ -159,6 +194,9 @@ export class ClaudeAdapter implements CliAdapter {
               });
             } else if (b.type === 'tool_use') {
               const toolName = String(b.name || 'tool');
+              if (typeof b.id === 'string' && b.id) {
+                toolNamesById.set(b.id, toolName);
+              }
               if (toolName === 'TodoWrite' && b.input && typeof b.input === 'object') {
                 const todos = (b.input as Record<string, unknown>).todos;
                 if (Array.isArray(todos)) {
@@ -253,9 +291,10 @@ export class ClaudeAdapter implements CliAdapter {
                   subagent: { ...matchedSub, status: nextStatus },
                 });
               }
+              const resolvedToolName = (toolUseId && toolNamesById.get(toolUseId)) || 'tool_result';
               options.onEvent({
                 type: 'tool_output',
-                toolName: toolUseId || 'tool_result',
+                toolName: resolvedToolName,
                 rawOutput: raw,
               });
             }

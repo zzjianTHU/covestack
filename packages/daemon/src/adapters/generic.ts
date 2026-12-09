@@ -1,3 +1,4 @@
+import { resolveModelProfile } from './model-capabilities.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,7 +92,7 @@ export class GenericCliAdapter implements CliAdapter {
         status: 'missing',
         binaryPath: engine.binaryPath,
         message: `未找到自定义 CLI: ${engine.binaryPath}`,
-        fixHint: '请在「引擎与额度」填写正确的本机可执行命令或脚本路径',
+        fixHint: '按需安装对应桌面端或配置可执行路径后重新检测',
       };
     }
 
@@ -130,7 +131,9 @@ export class GenericCliAdapter implements CliAdapter {
       options.engine.argsTemplate || '--cwd {{cwd}} --model {{model}} --prompt {{prompt}}';
     const rawTokens = splitArgsTemplate(template);
     const resolvedModel = options.model || options.engine.defaultModel || 'default';
-    const resolvedEffort = options.effort || options.engine.defaultEffort || 'medium';
+    const resolvedEffort = resolveModelProfile(
+      options.engine, resolvedModel, options.effort || options.engine.defaultEffort || 'medium',
+    ).effort;
     const args: string[] = [];
 
     if (isCatPaw) {
@@ -179,12 +182,17 @@ export class GenericCliAdapter implements CliAdapter {
           i += 1;
           continue;
         }
+        if (!resolvedEffort && (tok === '{{effort}}' || tok.includes('={{effort}}'))) continue;
+        if (!resolvedEffort && tok.startsWith('-') && rawTokens[i + 1] === '{{effort}}') {
+          i++;
+          continue;
+        }
         args.push(
           tok
             .replace(/\{\{prompt\}\}/g, fullPrompt)
             .replace(/\{\{cwd\}\}/g, options.cwd)
             .replace(/\{\{model\}\}/g, resolvedModel)
-            .replace(/\{\{effort\}\}/g, resolvedEffort)
+            .replace(/\{\{effort\}\}/g, resolvedEffort || '')
         );
       }
     }

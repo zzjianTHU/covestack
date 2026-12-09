@@ -1,4 +1,6 @@
-export type EngineType = 'claude' | 'codex' | 'gemini' | 'generic' | 'mock';
+export type EngineType = 'claude' | 'codex' | 'gemini' | 'api' | 'generic' | 'mock';
+
+export type ApiWireFormat = 'anthropic' | 'openai';
 
 export type EngineHealthStatus =
   | 'ok'
@@ -16,6 +18,7 @@ export interface EngineConfig {
   defaultEffort: string;
   availableModels: string[];
   availableEfforts: string[];
+  modelEfforts?: Record<string, string[]>;
   argsTemplate?: string | null;
   envVars?: Record<string, string>;
   healthStatus: EngineHealthStatus;
@@ -229,6 +232,9 @@ export interface Project {
 export type WorktreeStatus = 'active' | 'archived' | 'removed';
 
 export interface WorktreeRecord {
+  headCommitSha?: string | null;
+  baseCommitSha?: string | null;
+  execNodeId?: string | null;
   id: string;
   projectId: string;
   goalId?: string | null;
@@ -262,6 +268,15 @@ export type PmoSessionRole =
   | 'task_genie';
 
 export interface Session {
+  displayAgentName?: string;
+  displayNodeName?: string;
+  headCommitSha?: string | null;
+  baseCommitSha?: string | null;
+  execNodeId?: string | null;
+  publishedAgentId?: string | null;
+  visibility?: 'private' | 'shared';
+  initiatorName?: string | null;
+  initiatorMemberId?: string | null;
   id: string;
   projectId: string;
   title: string;
@@ -391,6 +406,7 @@ export type TaskRunStatus =
 export type TaskRunRecoveryStatus = 'pending' | 'resumed' | 'skipped' | 'exhausted';
 export type TaskRunOriginKind =
   | 'chat'
+  | 'dependency_wave'
   | 'lead_dispatch'
   | 'subagent_spawn'
   | 'subagent_send'
@@ -398,6 +414,12 @@ export type TaskRunOriginKind =
   | 'auto_resume';
 
 export interface TaskRun {
+  parentRunId?: string | null;
+  headCommitSha?: string | null;
+  baseCommitSha?: string | null;
+  clientRequestId?: string | null;
+  publishedAgentId?: string | null;
+  initiatorMemberId?: string | null;
   id: string;
   sessionId: string;
   projectId: string;
@@ -444,7 +466,13 @@ export interface WorkerNodeInfo {
   lastSeenAt: number;
 }
 
+export interface WorktreeCollision {
+  file: string;
+  worktreeIds: string[];
+}
+
 export interface ProjectBoardSnapshot {
+  worktreeCollisions?: WorktreeCollision[];
   project: Project;
   goals: Goal[];
   dependencies: GoalDependency[];
@@ -580,6 +608,138 @@ export interface ChatAttachment {
   isImage: boolean;
 }
 
+export interface ActorIdentity {
+  kind: 'owner' | 'member';
+  id: string;
+  name: string;
+  projectIds: string[];
+}
+
+export type NodeProbeFailureCategory = 'ok' | 'ssh_unreachable' | 'auth_failed' |
+  'repo_missing' | 'not_git_repo' | 'python_missing' | 'engine_unavailable';
+
+export interface NodeEngineProbe {
+  engineType: EngineType;
+  available: boolean;
+  signedIn: boolean;
+  binaryPath?: string | null;
+  version?: string | null;
+  detail?: string | null;
+}
+
+export interface NodeProbeResult {
+  ok: boolean;
+  status: 'online' | 'offline' | 'degraded';
+  category: NodeProbeFailureCategory;
+  message: string;
+  repoRoot?: string | null;
+  branch?: string | null;
+  headSha?: string | null;
+  engines: NodeEngineProbe[];
+  checkedAt: number;
+}
+
+export interface ExecNode {
+  id: string;
+  projectId: string;
+  name: string;
+  kind: 'local' | 'ssh';
+  sshHost?: string;
+  repoPath?: string;
+  maxConcurrency: number;
+  status: NodeProbeResult['status'];
+  capabilities: EngineType[];
+  activeRunCount: number;
+  branch?: string | null;
+  headSha?: string | null;
+  lastProbe?: NodeProbeResult | null;
+  lastSeenAt?: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WorkspaceMember {
+  id: string;
+  projectId: string;
+  name: string;
+  active: boolean;
+  createdAt: number;
+  revokedAt?: number | null;
+}
+
+export interface PublishedAgent {
+  id: string;
+  projectId: string;
+  roleId: string;
+  name: string;
+  description: string;
+  engineId: string;
+  engineType: EngineType;
+  permission: 'read_only' | 'worktree_write';
+  allowHandoff: boolean;
+  dailyRunLimit: number;
+  dailyTokenLimit: number;
+  nodeIds: string[];
+  memberIds?: string[];
+  enabled: boolean;
+  remainingRuns24h?: number;
+  remainingTokens24h?: number;
+  defaultBranch?: string | null;
+  headSha?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WorktreeChangedFile {
+  path: string;
+  oldPath?: string | null;
+  status: 'M' | 'A' | 'D' | 'R' | 'U';
+  insertions: number;
+  deletions: number;
+}
+export interface WorktreeFileManifest {
+  worktreeId: string;
+  branchName: string;
+  baseCommitSha?: string | null;
+  headCommitSha?: string | null;
+  totalFiles: number;
+  totalInsertions: number;
+  totalDeletions: number;
+  files: WorktreeChangedFile[];
+}
+export interface DiffLine {
+  type: 'context' | 'add' | 'del';
+  oldLine?: number | null;
+  newLine?: number | null;
+  content: string;
+}
+export interface DiffHunk {
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: DiffLine[];
+}
+export interface WorktreeFileDiff {
+  worktreeId: string;
+  path: string;
+  status: WorktreeChangedFile['status'];
+  insertions: number;
+  deletions: number;
+  isBinary: boolean;
+  hunks: DiffHunk[];
+  rawPatch: string;
+}
+export interface DiffLineAnnotation {
+  filePath: string;
+  startLine: number;
+  endLine?: number;
+  side?: 'new' | 'old';
+  snippet?: string;
+  comment: string;
+}
+
 export type AppUpdatePhase =
   | 'idle'
   | 'checking'
@@ -645,4 +805,94 @@ export interface AppUpdateState {
   lastOutputTail: string | null;
   stashRef: string | null;
   restartRequired: boolean;
+}
+
+export type CoopRoomRole = 'offline' | 'host' | 'peer';
+
+export type CoopGeniePermission = 'off' | 'ask' | 'auto';
+
+export interface CoopSharedEngineOffer {
+  offerId: string;
+  peerId: string;
+  peerName: string;
+  engineId: string;
+  engineName: string;
+  engineType: EngineType;
+  isSubscriptionCli: boolean;
+  defaultModel: string;
+  availableModels: string[];
+  roleId?: string | null;
+  roleName?: string | null;
+  permission: CoopGeniePermission;
+  dailyRunLimit: number;
+  remainingRuns24h: number;
+}
+
+export interface CoopPeerInfo {
+  peerId: string;
+  name: string;
+  isHost: boolean;
+  online: boolean;
+  joinedAt: number;
+  lastSeenAt: number;
+  offers: CoopSharedEngineOffer[];
+}
+
+export interface CoopTaskAssignment {
+  goalId: string;
+  taskTitle: string;
+  assigneePeerId: string;
+  assigneeName: string;
+  offerId: string;
+  engineName: string;
+  engineType: EngineType;
+  status: 'pending_approval' | 'running' | 'patch_ready' | 'merged' | 'failed' | 'node_offline';
+  worktreeId?: string | null;
+  decisionId?: string | null;
+  filesTouched: string[];
+  summary?: string | null;
+  error?: string | null;
+  updatedAt: number;
+}
+
+export interface CoopFileCollision {
+  filePath: string;
+  goalIds: string[];
+  owners: string[];
+  detectedAt: number;
+}
+
+export interface CoopApprovalRequest {
+  requestId: string;
+  roomCode: string;
+  requesterName: string;
+  goalId: string;
+  taskTitle: string;
+  promptPreview: string;
+  offerId: string;
+  engineId: string;
+  engineName: string;
+  createdAt: number;
+}
+
+export interface CoopRoomState {
+  mode: CoopRoomRole;
+  connected: boolean;
+  roomCode: string | null;
+  relayUrl: string | null;
+  embeddedRelayUrl?: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  selfPeerId: string | null;
+  selfName: string;
+  hostName: string | null;
+  hostOnline: boolean;
+  peers: CoopPeerInfo[];
+  localPermissions: Record<string, CoopGeniePermission>;
+  localDailyRunLimit: number;
+  assignments: CoopTaskAssignment[];
+  collisions: CoopFileCollision[];
+  pendingApprovals: CoopApprovalRequest[];
+  remoteBoardSnapshot?: ProjectBoardSnapshot | null;
+  lastError?: string | null;
 }

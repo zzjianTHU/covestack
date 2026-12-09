@@ -21,7 +21,7 @@ import type {
   TaskRun,
   WorktreeRecord,
 } from '@coveworker/shared';
-import { SCHEMA_SQL } from './schema.js';
+import { COLLAB_SCHEMA_SQL, SCHEMA_SQL } from './schema.js';
 
 export interface DbStatement {
   run(...params: unknown[]): { changes: number | bigint };
@@ -70,10 +70,27 @@ export function createDatabase(dbPath: string): DbHandle {
   ensureColumn(db, 'sessions', 'parent_session_id', 'TEXT');
   ensureColumn(db, 'sessions', 'spawn_depth', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sessions', 'pmo_role', "TEXT NOT NULL DEFAULT 'task_overview'");
+  ensureColumn(db, 'sessions', 'initiator_member_id', "TEXT");
+  ensureColumn(db, 'sessions', 'initiator_name', "TEXT");
+  ensureColumn(db, 'sessions', 'visibility', "TEXT NOT NULL DEFAULT 'private'");
+  ensureColumn(db, 'sessions', 'published_agent_id', "TEXT");
+  ensureColumn(db, 'sessions', 'exec_node_id', "TEXT");
+  ensureColumn(db, 'sessions', 'base_commit_sha', "TEXT");
+  ensureColumn(db, 'sessions', 'head_commit_sha', "TEXT");
+  ensureColumn(db, 'task_runs', 'initiator_member_id', "TEXT");
+  ensureColumn(db, 'task_runs', 'published_agent_id', "TEXT");
+  ensureColumn(db, 'task_runs', 'client_request_id', "TEXT");
+  ensureColumn(db, 'task_runs', 'base_commit_sha', "TEXT");
+  ensureColumn(db, 'task_runs', 'head_commit_sha', "TEXT");
+  ensureColumn(db, 'task_runs', 'parent_run_id', "TEXT");
   ensureColumn(db, 'task_runs', 'origin_kind', "TEXT NOT NULL DEFAULT 'chat'");
   ensureColumn(db, 'task_runs', 'recovery_status', 'TEXT');
   ensureColumn(db, 'task_runs', 'recovery_attempt', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'worktrees', 'exec_node_id', "TEXT");
+  ensureColumn(db, 'worktrees', 'base_commit_sha', "TEXT");
+  ensureColumn(db, 'worktrees', 'head_commit_sha', "TEXT");
   db.exec('CREATE INDEX IF NOT EXISTS idx_runs_recovery ON task_runs(recovery_status, started_at);');
+  db.exec(COLLAB_SCHEMA_SQL);
   return db;
 }
 
@@ -237,6 +254,9 @@ export function mapDecisionRow(row: Record<string, unknown>): Decision {
 
 export function mapWorktreeRow(row: Record<string, unknown>): WorktreeRecord {
   return {
+    headCommitSha: row.head_commit_sha as WorktreeRecord['headCommitSha'],
+    baseCommitSha: row.base_commit_sha as WorktreeRecord['baseCommitSha'],
+    execNodeId: row.exec_node_id as WorktreeRecord['execNodeId'],
     id: String(row.id),
     projectId: String(row.project_id),
     goalId: (row.goal_id as string | null) ?? null,
@@ -252,6 +272,13 @@ export function mapWorktreeRow(row: Record<string, unknown>): WorktreeRecord {
 
 export function mapSessionRow(row: Record<string, unknown>): Session {
   return {
+    headCommitSha: row.head_commit_sha as Session['headCommitSha'],
+    baseCommitSha: row.base_commit_sha as Session['baseCommitSha'],
+    execNodeId: row.exec_node_id as Session['execNodeId'],
+    publishedAgentId: row.published_agent_id as Session['publishedAgentId'],
+    visibility: row.visibility as Session['visibility'],
+    initiatorName: row.initiator_name as Session['initiatorName'],
+    initiatorMemberId: row.initiator_member_id as Session['initiatorMemberId'],
     id: String(row.id),
     projectId: String(row.project_id),
     title: String(row.title),
@@ -289,6 +316,12 @@ export function mapMessageRow(row: Record<string, unknown>): ChatMessage {
 
 export function mapTaskRunRow(row: Record<string, unknown>): TaskRun {
   return {
+    parentRunId: row.parent_run_id as TaskRun['parentRunId'],
+    headCommitSha: row.head_commit_sha as TaskRun['headCommitSha'],
+    baseCommitSha: row.base_commit_sha as TaskRun['baseCommitSha'],
+    clientRequestId: row.client_request_id as TaskRun['clientRequestId'],
+    publishedAgentId: row.published_agent_id as TaskRun['publishedAgentId'],
+    initiatorMemberId: row.initiator_member_id as TaskRun['initiatorMemberId'],
     id: String(row.id),
     sessionId: String(row.session_id),
     projectId: String(row.project_id),
