@@ -12,6 +12,7 @@ import { isAllowedLocalRequest, isAllowedOrigin, localAccessGuard } from './loca
 import {
   AnswerQuestionCardSchema,
   ApplyAppUpdateSchema,
+  AutoConnectCliApiSchema,
   ChatRequestSchema,
   ClearGoalsSchema,
   CreateDecisionSchema,
@@ -27,6 +28,7 @@ import {
   DeliveryProfileSchema,
   LaunchTaskSchema,
   LeadDispatchSchema,
+  ProbeCliApiSchema,
   ReportPmoIncidentSchema,
   ResolveDecisionSchema,
   SendSubagentSchema,
@@ -50,6 +52,13 @@ import {
   type RemoteChannelId,
   type ServerWsEvent,
 } from '@coveworker/shared';
+import {
+  discoverCliApiConfig,
+  isSecretEnvKey,
+  materializeCliApiProfile,
+  sanitizeEngineForClient,
+  sanitizeEnginesForClient,
+} from '../adapters/api-to-cli.js';
 import { checkAllEngines, getEngineById, listEngines } from '../adapters/registry.js';
 import { RemoteChannelManager } from '../channels/manager.js';
 import { buildEnrichedEnv, type DaemonPaths } from '../config.js';
@@ -87,6 +96,7 @@ import {
   normalizeGithubRepoSlug,
 } from '../delivery/diagnostics.js';
 import { DeliveryEngine } from '../delivery/engine.js';
+import { readTools } from '../mcp/scope.js';
 import { createCoveMcpServer } from '../mcp/tools.js';
 import { exportProjectBoardMarkdown } from '../orchestrator/board-export.js';
 import { ContextManager } from '../orchestrator/context.js';
@@ -607,7 +617,9 @@ export function createDaemonRuntime(options: {
     const row = db
       .prepare('SELECT * FROM roles WHERE id = ?')
       .get(id) as Record<string, unknown>;
-    res.status(201).json(mapRoleRow(row));
+    const created = mapRoleRow(row);
+    broadcast({ type: 'roles:updated', payload: { roles: pmo.listRoles() } });
+    res.status(201).json(created);
   });
 
   app.patch('/api/roles/:id', (req, res) => {
@@ -646,7 +658,32 @@ export function createDaemonRuntime(options: {
     const row = db
       .prepare('SELECT * FROM roles WHERE id = ?')
       .get(req.params.id) as Record<string, unknown>;
-    res.json(mapRoleRow(row));
+    const updated = mapRoleRow(row);
+    broadcast({ type: 'roles:updated', payload: { roles: pmo.listRoles() } });
+    res.json(updated);
+  });
+
+  app.delete('/api/roles/:id', (req, res) => {
+    const existing = db
+      .prepare('SELECT * FROM roles WHERE id = ?')
+      .get(req.params.id) as Record<string, unknown> | undefined;
+    if (!existing) return res.status(404).json({ error: 'Genie not found' });
+    const role = mapRoleRow(existing);
+    if (role.isCoordinator || role.id === 'role-pmo') {
+      return res.status(400).json({ error: '不能删除总控项目经理 Genie' });
+    }
+    const fallbackRoleId =
+      (
+        db.prepare('SELECT id FROM roles WHERE is_coordinator = 1 LIMIT 1').get() as
+          | { id: string }
+          | undefined
+      )?.id || 'role-pmo';
+    db.prepare('UPDATE sessions SET role_id = ? WHERE role_id = ?').run(fallbackRoleId, role.id);
+    db.prepare('UPDATE goals SET assigned_role_id = NULL WHERE assigned_role_id = ?').run(role.id);
+    db.prepare('DELETE FROM roles WHERE id = ?').run(role.id);
+    const roles = pmo.listRoles();
+    broadcast({ type: 'roles:updated', payload: { roles } });
+    res.json({ ok: true, deletedId: role.id, roles });
   });
 
   app.get('/api/roles/:id/injection-preview', (req, res) => {
@@ -1616,14 +1653,143 @@ export function createDaemonRuntime(options: {
     }
   });
 
+  const BUILTIN_ENGINE_IDS = new Set(['claude', 'codex', 'gemini', 'catpaw', 'dsh', 'mock']);
+
   // Engines & Quota
   app.get('/api/engines', (_req, res) => {
-    res.json(listEngines(db));
+    res.json(sanitizeEnginesForClient(listEngines(db)));
   });
 
   app.post('/api/engines/check', async (_req, res) => {
     const engines = await checkAllEngines(db, broadcast);
-    res.json(engines);
+    res.json(sanitizeEnginesForClient(engines));
+  });
+
+  app.post('/api/engines/probe-cli-api', async (req, res) => {
+    const parsed = ProbeCliApiSchema.safeParse(req.body);
+    if (!parsed.success) return sendZodError(res, parsed.error);
+    const discovered = await discoverCliApiConfig(parsed.data);
+    res.json({
+      ...discovered,
+      apiKey: undefined,
+    });
+  });
+
+  app.post('/api/engines/autoconnect-cli', async (req, res) => {
+    const parsed = AutoConnectCliApiSchema.safeParse(req.body);
+    if (!parsed.success) return sendZodError(res, parsed.error);
+
+    const discovered = await discoverCliApiConfig(parsed.data);
+    if (
+      !discovered.ok ||
+      !discovered.protocol ||
+      !discovered.baseUrl ||
+      !discovered.defaultModel ||
+      !discovered.apiKey
+    ) {
+      return res.json({
+        ok: false,
+        needBaseUrl: Boolean(discovered.needBaseUrl),
+        latencyMs: discovered.latencyMs,
+        message: discovered.message,
+      });
+    }
+
+    const requestedId = parsed.data.engineId?.trim() || '';
+    const existing = requestedId ? getEngineById(db, requestedId) : null;
+    let targetId = existing?.id || '';
+
+    if (!targetId) {
+      const baseId = (discovered.idPrefix || 'cli-api')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 36);
+      targetId = baseId || 'cli-api';
+      let suffix = 1;
+      while (getEngineById(db, targetId)) {
+        suffix += 1;
+        targetId = `${baseId}-${suffix}`;
+      }
+    }
+
+    const materialized = materializeCliApiProfile({
+      dataDir: options.paths.dataDir,
+      engineId: targetId,
+      protocol: discovered.protocol,
+      baseUrl: discovered.baseUrl,
+      apiKey: discovered.apiKey,
+      defaultModel: discovered.defaultModel,
+    });
+
+    const models =
+      discovered.availableModels && discovered.availableModels.length > 0
+        ? discovered.availableModels
+        : [discovered.defaultModel];
+    const displayName =
+      parsed.data.alias?.trim() ||
+      existing?.name ||
+      discovered.providerName ||
+      'CLI API 分身';
+    const efforts =
+      materialized.targetCliType === 'codex'
+        ? ['low', 'medium', 'high', 'xhigh']
+        : ['low', 'medium', 'high'];
+
+    if (existing) {
+      db.prepare(
+        `UPDATE engines SET
+          name = ?, type = ?, binary_path = ?, default_model = ?, available_models = ?,
+          available_efforts = ?, env_vars = ?
+         WHERE id = ?`
+      ).run(
+        displayName,
+        materialized.targetCliType,
+        materialized.binaryPath,
+        discovered.defaultModel,
+        JSON.stringify(models),
+        JSON.stringify(efforts),
+        JSON.stringify(materialized.envVars),
+        targetId
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO engines (
+          id, name, type, binary_path, default_model, default_effort,
+          available_models, available_efforts, args_template, env_vars,
+          health_status, health_message, window_3h_limit_tokens, window_7d_limit_tokens
+        ) VALUES (?, ?, ?, ?, ?, 'medium', ?, ?, NULL, ?, 'missing', '待检测', 500000, 5000000)`
+      ).run(
+        targetId,
+        displayName,
+        materialized.targetCliType,
+        materialized.binaryPath,
+        discovered.defaultModel,
+        JSON.stringify(models),
+        JSON.stringify(efforts),
+        JSON.stringify(materialized.envVars)
+      );
+    }
+
+    const engines = await checkAllEngines(db, broadcast);
+    const saved = getEngineById(db, targetId);
+    const cliInstalled = Boolean(saved && saved.healthStatus !== 'missing');
+    const installHint =
+      !cliInstalled && materialized.targetCliType in INSTALLABLE_COMMANDS
+        ? INSTALLABLE_COMMANDS[materialized.targetCliType].label
+        : undefined;
+
+    res.json({
+      ok: true,
+      engine: saved ? sanitizeEngineForClient(saved) : null,
+      engines: sanitizeEnginesForClient(engines),
+      cliInstalled,
+      installHint,
+      latencyMs: discovered.latencyMs,
+      message: cliInstalled
+        ? discovered.message
+        : `${discovered.message}（本机暂未安装 ${materialized.binaryPath} CLI，可执行 ${installHint || materialized.binaryPath}）`,
+    });
   });
 
   app.post('/api/engines', async (req, res) => {
@@ -1651,7 +1817,8 @@ export function createDaemonRuntime(options: {
       d.window7dLimitTokens
     );
     await checkAllEngines(db, broadcast);
-    res.status(201).json(getEngineById(db, d.id));
+    const created = getEngineById(db, d.id);
+    res.status(201).json(created ? sanitizeEngineForClient(created) : null);
   });
 
   app.patch('/api/engines/:id', async (req, res) => {
@@ -1660,6 +1827,22 @@ export function createDaemonRuntime(options: {
     const existing = getEngineById(db, req.params.id);
     if (!existing) return res.status(404).json({ error: 'Engine not found' });
     const d = parsed.data;
+
+    let mergedEnv: Record<string, string> = { ...(existing.envVars || {}) };
+    if (d.envVars !== undefined) {
+      const nextEnv: Record<string, string> = {};
+      for (const [k, v] of Object.entries(d.envVars)) {
+        if (k === 'COVE_API_KEY_SET' || k === 'COVE_API_KEY_HINT') continue;
+        nextEnv[k] = v;
+      }
+      for (const [k, v] of Object.entries(existing.envVars || {})) {
+        if (isSecretEnvKey(k) && !(k in nextEnv) && v) {
+          nextEnv[k] = v;
+        }
+      }
+      mergedEnv = nextEnv;
+    }
+
     db.prepare(
       `UPDATE engines SET
         name = ?, binary_path = ?, default_model = ?, default_effort = ?,
@@ -1674,13 +1857,60 @@ export function createDaemonRuntime(options: {
       JSON.stringify(d.availableModels ?? existing.availableModels),
       JSON.stringify(d.availableEfforts ?? existing.availableEfforts),
       d.argsTemplate !== undefined ? d.argsTemplate : existing.argsTemplate ?? null,
-      JSON.stringify(d.envVars ?? existing.envVars ?? {}),
+      JSON.stringify(mergedEnv),
       d.window3hLimitTokens ?? existing.window3hLimitTokens,
       d.window7dLimitTokens ?? existing.window7dLimitTokens,
       req.params.id
     );
     await checkAllEngines(db, broadcast);
-    res.json(getEngineById(db, req.params.id));
+    const updated = getEngineById(db, req.params.id);
+    res.json(updated ? sanitizeEngineForClient(updated) : null);
+  });
+
+  app.delete('/api/engines/:id', async (req, res) => {
+    const targetId = String(req.params.id);
+    if (BUILTIN_ENGINE_IDS.has(targetId)) {
+      return res.status(400).json({ error: '内置默认引擎不可删除' });
+    }
+    const existing = getEngineById(db, targetId);
+    if (!existing) return res.status(404).json({ error: 'Engine not found' });
+
+    const activeRun = db
+      .prepare(
+        `SELECT 1 FROM task_runs WHERE engine_id = ? AND status IN ('queued', 'running', 'stalled') LIMIT 1`
+      )
+      .get(targetId);
+    if (activeRun) {
+      return res.status(409).json({ error: '该引擎仍有运行中的任务，请先等待结束或停止任务' });
+    }
+
+    const fallbackRow = db
+      .prepare(
+        `SELECT id, default_model FROM engines
+         WHERE id != ? AND type != 'mock'
+         ORDER BY CASE WHEN health_status = 'ok' THEN 0 ELSE 1 END, rowid ASC
+         LIMIT 1`
+      )
+      .get(targetId) as { id: string; default_model: string } | undefined;
+
+    const fallbackEngineId = fallbackRow?.id || 'gemini';
+    const fallbackModel = fallbackRow?.default_model || 'gemini-4-neon-medium';
+
+    db.prepare(
+      `UPDATE roles SET primary_engine_id = ?, primary_model = ? WHERE primary_engine_id = ?`
+    ).run(fallbackEngineId, fallbackModel, targetId);
+    db.prepare('DELETE FROM engines WHERE id = ?').run(targetId);
+
+    const profilesRoot = path.resolve(options.paths.dataDir, 'cli-profiles');
+    const safeProfileId = targetId.replace(/[^a-zA-Z0-9_-]/g, '-');
+    const profileDir = path.resolve(profilesRoot, safeProfileId);
+    if (profileDir.startsWith(profilesRoot + path.sep) && fs.existsSync(profileDir)) {
+      fs.rmSync(profileDir, { recursive: true, force: true });
+    }
+
+    const engines = await checkAllEngines(db, broadcast);
+    broadcast({ type: 'roles:updated', payload: { roles: pmo.listRoles() } });
+    res.json({ ok: true, id: targetId, engines: sanitizeEnginesForClient(engines) });
   });
 
   app.get('/api/quota', (_req, res) => {
@@ -1722,7 +1952,7 @@ export function createDaemonRuntime(options: {
         ok: true,
         command: spec.label,
         output: [stdout, stderr].filter(Boolean).join('\n').slice(0, 2000),
-        engines,
+        engines: sanitizeEnginesForClient(engines),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '安装失败';
@@ -1764,7 +1994,9 @@ export function createDaemonRuntime(options: {
         item.roleId
       );
     }
-    res.json({ ok: true, roles: pmo.listRoles() });
+    const roles = pmo.listRoles();
+    broadcast({ type: 'roles:updated', payload: { roles } });
+    res.json({ ok: true, roles });
   });
 
   app.get('/api/workers', (_req, res) => {
@@ -2291,21 +2523,111 @@ export function createDaemonRuntime(options: {
       });
       return;
     }
+
+    const authHeader = req.headers.authorization;
+    const rawToken =
+      typeof req.query.mcpToken === 'string'
+        ? req.query.mcpToken
+        : authHeader === undefined
+          ? undefined
+          : /^Bearer\s+(cove_run_\S+)$/i.exec(authHeader)?.[1] ?? '';
+    const scope = typeof rawToken === 'string' ? pmo.runTokens.active.get(rawToken) : undefined;
+    if (rawToken !== undefined ? !scope : process.env.COVE_STRICT_MCP_AUTH === '1') {
+      res.status(401).json({
+        jsonrpc: '2.0',
+        error: { code: -32001, message: 'Unauthorized MCP token' },
+        id: null,
+      });
+      return;
+    }
+
+    const allowedTools = scope && scope.permission === 'read_only' ? readTools : undefined;
+    if (scope) {
+      const forbidden = () =>
+        res.status(403).json({
+          jsonrpc: '2.0',
+          id: !Array.isArray(req.body) ? (req.body?.id ?? null) : null,
+          error: { code: -32003, message: 'Outside run scope' },
+        });
+      if (Array.isArray(req.body)) return forbidden();
+      const args = (req.body?.params?.arguments || {}) as Record<string, unknown>;
+      const toolName = String(req.body?.params?.name || '');
+      for (const value of [req.query.projectId, req.headers['x-cove-project-id'], args.projectId]) {
+        if (value !== undefined && value !== scope.projectId) return forbidden();
+      }
+      for (const value of [
+        req.query.sessionId,
+        req.headers['x-cove-session-id'],
+        args.sessionId,
+        args.parentSessionId,
+      ]) {
+        if (value !== undefined && value !== scope.sessionId) return forbidden();
+      }
+      if (
+        (args.goalId !== undefined && args.goalId !== scope.goalId) ||
+        (args.linkedGoalId !== undefined && args.linkedGoalId !== scope.goalId)
+      ) {
+        return forbidden();
+      }
+      if (req.body?.method === 'tools/call' && allowedTools && !allowedTools.has(toolName)) {
+        return forbidden();
+      }
+      if (
+        args.artifactId !== undefined &&
+        !db
+          .prepare(
+            'SELECT 1 FROM tool_artifacts a JOIN task_runs r ON a.run_id = r.id WHERE a.id = ? AND r.session_id = ?'
+          )
+          .get(String(args.artifactId).replace(/^#/, ''), scope.sessionId)
+      ) {
+        return forbidden();
+      }
+      if (
+        args.childSessionId !== undefined &&
+        !db
+          .prepare('SELECT 1 FROM sessions WHERE id = ? AND parent_session_id = ? AND project_id = ?')
+          .get(String(args.childSessionId), scope.sessionId, scope.projectId)
+      ) {
+        return forbidden();
+      }
+      if (
+        args.loopId !== undefined &&
+        !db
+          .prepare('SELECT 1 FROM loop_jobs WHERE id = ? AND session_id = ?')
+          .get(String(args.loopId), scope.sessionId)
+      ) {
+        return forbidden();
+      }
+      if (
+        args.ideaId !== undefined &&
+        !db
+          .prepare('SELECT 1 FROM ideas WHERE id = ? AND project_id = ?')
+          .get(String(args.ideaId), scope.projectId)
+      ) {
+        return forbidden();
+      }
+    }
+
     const addr = server.address();
     const activePort = addr && typeof addr === 'object' ? addr.port : options.paths.port;
     const rawDepth = Number(req.query.spawnDepth || req.headers['x-cove-spawn-depth'] || '0');
     const mcpServer = createCoveMcpServer({
       daemonUrl: `http://127.0.0.1:${activePort}`,
+      allowedTools,
       defaultProjectId:
+        scope?.projectId ||
         (typeof req.query.projectId === 'string' && req.query.projectId) ||
         (typeof req.headers['x-cove-project-id'] === 'string' ? req.headers['x-cove-project-id'] : undefined),
       defaultSessionId:
+        scope?.sessionId ||
         (typeof req.query.sessionId === 'string' && req.query.sessionId) ||
         (typeof req.headers['x-cove-session-id'] === 'string' ? req.headers['x-cove-session-id'] : undefined),
       defaultGoalId:
-        (typeof req.query.goalId === 'string' && req.query.goalId) ||
-        (typeof req.headers['x-cove-goal-id'] === 'string' ? req.headers['x-cove-goal-id'] : undefined),
-      spawnDepth: Number.isFinite(rawDepth) ? rawDepth : 0,
+        scope !== undefined
+          ? scope.goalId || undefined
+          : (typeof req.query.goalId === 'string' && req.query.goalId) ||
+            (typeof req.headers['x-cove-goal-id'] === 'string' ? req.headers['x-cove-goal-id'] : undefined),
+      spawnDepth: scope ? (scope.spawnDepth ?? 0) : Number.isFinite(rawDepth) ? rawDepth : 0,
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

@@ -82,6 +82,15 @@ export class ClaudeAdapter implements CliAdapter {
     }
 
     const version = probe.stdout.trim().split('\n')[0] || 'unknown';
+    if (engine.envVars?.ANTHROPIC_API_KEY || engine.envVars?.ANTHROPIC_AUTH_TOKEN) {
+      return {
+        status: 'ok',
+        binaryPath: bin,
+        version,
+        message: 'Claude CLI · API 分身就绪',
+      };
+    }
+
     const authProbe = await runQuickProbe(bin, ['auth', 'status'], engine.envVars);
     if (authProbe.stdout.trim()) {
       try {
@@ -91,8 +100,12 @@ export class ClaudeAdapter implements CliAdapter {
             status: 'signedout',
             binaryPath: bin,
             version,
-            message: 'Claude Code CLI 已安装，但尚未登录',
-            fixHint: '在终端运行 claude auth login 完成登录授权',
+            message: engine.envVars?.COVE_PROFILE_DIR
+              ? '独立订阅分身尚未登录账号'
+              : 'Claude Code CLI 已安装，但尚未登录',
+            fixHint: engine.envVars?.COVE_LOGIN_CMD
+              ? `在终端运行：${engine.envVars.COVE_LOGIN_CMD}`
+              : '在终端运行 claude auth login 完成登录授权',
           };
         }
       } catch {

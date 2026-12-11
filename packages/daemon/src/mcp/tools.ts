@@ -7,6 +7,7 @@ export interface CoveMcpContext {
   defaultSessionId?: string;
   defaultGoalId?: string;
   spawnDepth?: number;
+  allowedTools?: Set<string>;
 }
 
 export function createCoveMcpServer(context: CoveMcpContext): McpServer {
@@ -48,7 +49,9 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     };
   }
 
-  server.tool(
+  const allowTool = (name: string) => !context.allowedTools || context.allowedTools.has(name);
+
+  if (allowTool('board_read')) server.tool(
     'board_read',
     '读取项目看板快照（第一性原理、任务列表 Goals、待处理灵感 Ideas、待拍板决策 Decisions、Worktrees 与活跃 Runs）',
     {
@@ -61,7 +64,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('board_update_principles')) server.tool(
     'board_update_principles',
     '更新项目第一性原理文档',
     {
@@ -78,7 +81,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('goal_upsert')) server.tool(
     'goal_upsert',
     '新增或更新看板任务 Goal（含阶段负责 Genie、主/支线、父子归属、交付物、验收标准、检查点与评估信息）',
     {
@@ -164,7 +167,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('goal_dependency')) server.tool(
     'goal_dependency',
     '管理看板任务之间的前后置依赖（blocks 阻塞 / relates 关联，自动检测并拦截循环依赖）',
     {
@@ -202,7 +205,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('goal_delete')) server.tool(
     'goal_delete',
     '删除单个看板任务 Goal（受服务端决策审批守卫保护：必须先通过 decision_create 创建决策卡并由用户拍板 approved 后传入 decisionId）',
     {
@@ -218,7 +221,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('goals_clear')) server.tool(
     'goals_clear',
     '批量清空项目看板任务（受服务端决策审批守卫保护：必须先调用 decision_create 等待用户拍板 approved 后传入 decisionId）',
     {
@@ -241,7 +244,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('idea_triage')) server.tool(
     'idea_triage',
     '更新灵感箱 Idea 分拣状态（scheduled / merged / conflict / archived）',
     {
@@ -260,7 +263,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('decision_create')) server.tool(
     'decision_create',
     '生成人类拍板决策卡（并在当前对话中联立可点击选项卡；危险/批量删除操作前必调）',
     {
@@ -300,7 +303,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('ask_question')) server.tool(
     'ask_question',
     '在当前对话流中弹出轻量级「渐进澄清提问卡」（适用于 /grill-me 需求对齐与交互选择题，不会污染待拍板看板）',
     {
@@ -337,7 +340,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('loop_schedule')) server.tool(
     'loop_schedule',
     '管理当前会话的 Daemon 定时巡检任务（/loop）：创建、查询、暂停、恢复或取消周期巡检',
     {
@@ -387,7 +390,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('context_read')) server.tool(
     'context_read',
     '读取任务共享上下文胶囊（Task Context Capsule）：facts_only 仅返回代码事实层（文件路径/行号/已验证命令），用于独立盲审与冷启动降本；full 返回事实层与交接草稿层',
     {
@@ -406,7 +409,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('context_publish')) server.tool(
     'context_publish',
     '向任务上下文胶囊写入客观事实层（factsLayer/fileMap/verifiedCommands）或交接草稿层（handoffLayer），减少下游 agent 重复全库扫描',
     {
@@ -433,7 +436,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('artifact_read')) server.tool(
     'artifact_read',
     '按 ID 读取被工具输出折叠的原始大文本产物（如 #art-xxx）',
     {
@@ -446,7 +449,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('lead_dispatch')) server.tool(
     'lead_dispatch',
     '将归属于某个主线 Goal 的任务指令直接委托给该任务的 Task Lead（任务协作舱负责人）统筹拆解、管理或由其派生 Subagent；推荐全局 PMO 推进已有主线任务时优先调用此工具',
     {
@@ -468,7 +471,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('genie_list')) server.tool(
     'genie_list',
     '列出当前可用 Genie（角色/工牌）清单，含 slug、名称、权限、绑定引擎、模型与技能（只读，含用户自定义 Genie）',
     {},
@@ -504,7 +507,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('subagent_spawn')) server.tool(
     'subagent_spawn',
     '派遣或临时派生一个 Subagent。优先使用现有工牌 roleSlug 或名称（可先调用 genie_list 查看含用户自定义 Genie 在内的完整清单，如调研优先选 researcher）；仅当现有 Genie 均不满足时才传具体的专才 label（禁止留空或使用泛泛的「临时专家」）',
     {
@@ -556,7 +559,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('subagent_send')) server.tool(
     'subagent_send',
     '向已派生的 Subagent 会话追加多轮消息或补充追问',
     {
@@ -578,7 +581,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('role_dispatch')) server.tool(
     'role_dispatch',
     '向指定 Genie 角色派发任务（向后兼容接口；若存在当前父会话则自动通过 subagent_spawn 建立可通信子会话）',
     {
@@ -654,7 +657,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('plan_update')) server.tool(
     'plan_update',
     '更新当前会话的实时多步任务清单卡片（仅在多步复杂任务时调用，前端将以简洁三态清单展示进度）',
     {
@@ -683,7 +686,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
   );
 
   // Worktree Inspection, Integration & Delivery Pipeline MCP Tools
-  server.tool(
+  if (allowTool('worktree_diff')) server.tool(
     'worktree_diff',
     '查看指定隔离 Git Worktree 分支的文件变更统计与 Diff 内容（只读，供 PMO/Task Lead/审查官核查并行子任务产出）。',
     {
@@ -698,7 +701,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('worktree_merge')) server.tool(
     'worktree_merge',
     '将指定隔离 Git Worktree 分支安全合并回本地当前主干分支并自动归档清理该工作树（只读角色禁调；若含破坏性 DB 变更须先通过 decision_create 取得 approved 的 decisionId；发生合并冲突会自动安全回滚）。',
     {
@@ -722,7 +725,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('delivery_trigger')) server.tool(
     'delivery_trigger',
     '触发项目交付门禁流水线（破坏性 DB 变更扫描 → 红队审查 → 可选 PR/合并/部署/冒烟验证；支持 dryRun=true 仅做门禁预检，只读角色仅可 dryRun=true）。',
     {
@@ -750,7 +753,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
   );
 
   // Tabbit Browser Automation MCP Tools
-  server.tool(
+  if (allowTool('tabbit_diagnose')) server.tool(
     'tabbit_diagnose',
     '检查本机 Tabbit 浏览器连接状态，并列出当前打开的所有标签页（tabId/title/url）与标签组。',
     {
@@ -766,7 +769,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('tabbit_open')) server.tool(
     'tabbit_open',
     '在 Tabbit 浏览器中打开 URL（或接管已有 tabId），并返回页面标题、真实 URL 与可读文本快照（保留登录态）。',
     {
@@ -787,7 +790,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('tabbit_run')) server.tool(
     'tabbit_run',
     '在 Tabbit 浏览器的持久化 Playwright 上下文中执行自定义脚本（可使用 page / context / tabbit.observe），适合点击、填表与多步页面交互。',
     {
@@ -807,7 +810,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('tabbit_finish')) server.tool(
     'tabbit_finish',
     '结束指定 Tabbit 任务并释放标签页句柄（默认保留用户标签页，仅释放占锁）。',
     {
@@ -825,7 +828,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
   );
 
   // macOS Native Desktop Computer Use MCP Tools
-  server.tool(
+  if (allowTool('desktop_status')) server.tool(
     'desktop_status',
     '获取本机桌面 Computer Use 状态：辅助功能授权、屏幕逻辑分辨率、缩放比与当前前台应用名称。',
     {},
@@ -835,7 +838,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('desktop_screenshot')) server.tool(
     'desktop_screenshot',
     '截取本机屏幕 PNG 并返回本地路径（可用 read_file 看图定位桌面控件坐标）及屏幕逻辑宽高。',
     {
@@ -858,7 +861,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('desktop_click')) server.tool(
     'desktop_click',
     '在桌面逻辑像素坐标 (x, y) 执行鼠标左键/右键/双击（需授予辅助功能权限，只读角色禁止调用）。',
     {
@@ -875,7 +878,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('desktop_scroll')) server.tool(
     'desktop_scroll',
     '在桌面坐标 (x, y) 执行滚轮滚动（dy 负值向下滚动，正值向上滚动）。',
     {
@@ -893,7 +896,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('desktop_type')) server.tool(
     'desktop_type',
     '向当前焦点窗口输入中英文文本（通过 Unicode CGEvent 发送）。',
     {
@@ -908,7 +911,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('desktop_key')) server.tool(
     'desktop_key',
     '向当前焦点窗口发送快捷键或控制键，如 "enter"、"escape"、"tab"、"cmd+c"、"cmd+v"、"cmd+space"。',
     {
@@ -923,7 +926,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('desktop_open_app')) server.tool(
     'desktop_open_app',
     '打开或切到前台指定 macOS 应用（相当于 open -a），如 "Tabbit"、"Finder"、"Notes"。',
     {
@@ -938,7 +941,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
-  server.tool(
+  if (allowTool('pmo_report')) server.tool(
     'pmo_report',
     '向全局 PMO 指挥台主动上报专才/Task Lead 遇到的阻断、环境故障、风险预警或关键异常；severity 为 blocker/error 时默认自动唤醒 PMO 介入处置。',
     {

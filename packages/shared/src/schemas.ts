@@ -413,3 +413,19 @@ export const UpdateAppUpdaterConfigSchema = z.object({
   autoCheckEnabled: z.boolean().optional(),
   checkIntervalMs: z.number().int().min(30_000).max(86_400_000).optional(),
 });
+
+export const ApiProtocolHintSchema = z.enum(['auto', 'anthropic', 'openai', 'gemini']);
+
+export const ProbeCliApiSchema = z.object({
+  apiKey: z.string().optional(),
+  baseUrl: z.string().optional(),
+  protocolHint: ApiProtocolHintSchema.default('auto'),
+});
+
+export const AutoConnectCliApiSchema = z.object({
+  apiKey: z.string().min(1),
+  baseUrl: z.string().optional(),
+  alias: z.string().max(80).optional(),
+  engineId: z.string().optional(),
+  protocolHint: ApiProtocolHintSchema.default('auto'),
+});

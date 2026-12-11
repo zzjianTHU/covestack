@@ -9,6 +9,7 @@ import type {
   PlanItem,
   QuotaWindowSummary,
   RemoteChannelConfig,
+  Role,
   Session,
   TaskRun,
   TraceStep,
@@ -133,5 +134,11 @@ export type ServerWsEvent =
       type: 'system:update';
       payload: {
         update: AppUpdateState;
+      };
+    }
+  | {
+      type: 'roles:updated';
+      payload: {
+        roles: Role[];
       };
     };

@@ -446,10 +446,20 @@ export class GeminiAdapter implements CliAdapter {
       };
     }
 
+    const version = probe.stdout.trim().split('\n')[0] || 'ok';
+    if (engine.envVars?.GEMINI_API_KEY) {
+      return {
+        status: 'ok',
+        binaryPath: bin,
+        version,
+        message: 'Gemini CLI · API 分身就绪',
+      };
+    }
+
     return {
       status: 'ok',
       binaryPath: bin,
-      version: probe.stdout.trim().split('\n')[0] || 'ok',
+      version,
       message: isAgyBinary(bin) ? 'Antigravity / Gemini CLI (agy) 已就绪' : `${label} CLI 已就绪`,
     };
   }
@@ -532,7 +542,6 @@ export class GeminiAdapter implements CliAdapter {
               'command(cat *)',
               'command(head *)',
               'command(tail *)',
-              'command(sed *)',
               'command(wc *)',
               'command(tree*)',
               'command(git status*)',

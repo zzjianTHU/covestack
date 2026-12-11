@@ -192,6 +192,15 @@ export class CodexAdapter implements CliAdapter {
     }
 
     const version = probeOutput.stdout.trim().split('\n')[0] || 'ok';
+    if (engine.envVars?.OPENAI_API_KEY) {
+      return {
+        status: 'ok',
+        binaryPath: bin,
+        version,
+        message: 'Codex CLI · API 分身就绪',
+      };
+    }
+
     const authProbe = await runQuickProbe(bin, ['login', 'status'], engine.envVars);
     const authText = `${authProbe.stdout}\n${authProbe.stderr}`.trim();
     if (authProbe.exitCode !== 0 || /not logged in/i.test(authText)) {
@@ -199,8 +208,12 @@ export class CodexAdapter implements CliAdapter {
         status: 'signedout',
         binaryPath: bin,
         version,
-        message: 'Codex CLI 已找到，但尚未登录',
-        fixHint: `运行 ${bin} login 完成 ChatGPT 或 API 授权`,
+        message: engine.envVars?.COVE_PROFILE_DIR
+          ? '独立订阅分身尚未登录账号'
+          : 'Codex CLI 已找到，但尚未登录',
+        fixHint: engine.envVars?.COVE_LOGIN_CMD
+          ? `在终端运行：${engine.envVars.COVE_LOGIN_CMD}`
+          : `运行 ${bin} login 完成 ChatGPT 或 API 授权`,
       };
     }
 

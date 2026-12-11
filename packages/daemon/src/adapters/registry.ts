@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { EngineConfig, EngineType, ServerWsEvent } from '@coveworker/shared';
 import { mapEngineRow, type DbHandle } from '../db/database.js';
+import { sanitizeEnginesForClient } from './api-to-cli.js';
 import type { CliAdapter } from './base.js';
 import { ClaudeAdapter } from './claude.js';
 import { CodexAdapter } from './codex.js';
@@ -14,7 +15,7 @@ function discoverLocalEngineModels(engine: EngineConfig): string[] {
   const discovered = new Set<string>(engine.availableModels);
   const home = os.homedir();
 
-  if (engine.id === 'codex' || engine.type === 'codex') {
+  if ((engine.id === 'codex' || engine.type === 'codex') && !engine.envVars?.COVE_PROFILE_DIR) {
     const cachePath = path.join(home, '.codex', 'models_cache.json');
     try {
       if (fs.existsSync(cachePath)) {
@@ -131,6 +132,6 @@ export async function checkAllEngines(
   }
 
   const updated = listEngines(db);
-  broadcast?.({ type: 'engine:health', payload: { engines: updated } });
+  broadcast?.({ type: 'engine:health', payload: { engines: sanitizeEnginesForClient(updated) } });
   return updated;
 }

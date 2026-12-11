@@ -34,6 +34,8 @@ import type {
   WorkspaceSpawnMode,
 } from '@coveworker/shared';
 import type { DaemonPaths } from '../config.js';
+import { detectRateLimitMessage } from '../adapters/base.js';
+import { RunTokens } from '../mcp/scope.js';
 import {
   getSkillPolicyMap,
   mapGoalRow,
@@ -402,6 +404,7 @@ const GRACEFUL_SHUTDOWN_ERROR = 'Daemon graceful shutdown';
 const MAX_RECOVERY_AGE_MS = 24 * 60 * 60 * 1000;
 
 export class PmoOrchestrator {
+  readonly runTokens = new RunTokens();
   private readonly writeLock = new WorktreeWriteLock();
   private readonly pendingDecisionsBySession = new Map<string, string[]>();
   private readonly wakeTimers = new Map<string, NodeJS.Timeout>();
@@ -643,6 +646,67 @@ export class PmoOrchestrator {
     return cfgPath;
   }
 
+  private buildPassiveHandoverSummary(sessionId: string): string {
+    const rows = this.db
+      .prepare(
+        `SELECT sender_type, role_id, content FROM messages
+         WHERE session_id = ?
+         ORDER BY created_at ASC`
+      )
+      .all(sessionId) as Array<{
+      sender_type: string;
+      role_id: string | null;
+      content: string;
+    }>;
+    if (rows.length <= 1) return '';
+
+    const firstUserIdx = rows.findIndex((r) => r.sender_type === 'user');
+    if (firstUserIdx === -1) return '';
+
+    // Exclude initial boilerplate and the just-inserted user turn
+    let prior = rows.slice(firstUserIdx);
+    if (prior.length > 0 && prior[prior.length - 1].sender_type === 'user') {
+      prior = prior.slice(0, -1);
+    }
+    if (prior.length === 0) return '';
+
+    const rolesMap = new Map(this.listRoles().map((r) => [r.id, r.name]));
+    const formatted: string[] = [];
+    for (const msg of prior.slice(-6)) {
+      if (msg.sender_type !== 'user' && msg.sender_type !== 'role') continue;
+      const text = (msg.content || '').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const clipped = text.length > 550 ? `${text.slice(0, 550)}…` : text;
+      if (msg.sender_type === 'user') {
+        formatted.push(`[用户]: ${clipped}`);
+      } else {
+        const rName = (msg.role_id && rolesMap.get(msg.role_id)) || 'Genie';
+        formatted.push(`[${rName}]: ${clipped}`);
+      }
+    }
+    if (formatted.length === 0) return '';
+
+    const header = '[引擎切换交接摘要（仅在被动换班时注入，请无缝续接上方进展）]';
+    const maxBodyChars = 3000 - header.length - 2;
+    const keptRev: string[] = [];
+    let used = 0;
+    for (let i = formatted.length - 1; i >= 0; i--) {
+      const piece = formatted[i];
+      const sep = keptRev.length > 0 ? 2 : 0;
+      if (used + sep + piece.length > maxBodyChars) {
+        if (keptRev.length === 0 && maxBodyChars > 20) {
+          keptRev.push(`${piece.slice(0, maxBodyChars - 1)}…`);
+        }
+        break;
+      }
+      keptRev.push(piece);
+      used += sep + piece.length;
+    }
+    if (keptRev.length === 0) return '';
+    keptRev.reverse();
+    return `${header}\n\n${keptRev.join('\n\n')}`.slice(0, 3000);
+  }
+
   async dispatchRoleTask(params: {
     session: Session;
     project: Project;
@@ -662,6 +726,8 @@ export class PmoOrchestrator {
     invokedSkills?: SkillDescriptor[];
     originKind?: TaskRunOriginKind;
     recoveryAttempt?: number;
+    _isFallbackRetry?: boolean;
+    _fallbackNotice?: string;
   }): Promise<{
     run: TaskRun;
     finalText: string;
@@ -755,13 +821,25 @@ export class PmoOrchestrator {
         ? `wt:${worktreeId}`
         : `cwd:${cwd}`;
 
-    const executeLockedOrParallel = async (): Promise<{
-      run: TaskRun;
-      finalText: string;
-      handoffSummary: string;
-      trace: CollapsedTrace;
-      degradedNotice?: string;
-    }> => {
+    type DispatchOutcome =
+      | {
+          retryFallback: false;
+          result: {
+            run: TaskRun;
+            finalText: string;
+            handoffSummary: string;
+            trace: CollapsedTrace;
+            degradedNotice?: string;
+          };
+        }
+      | {
+          retryFallback: true;
+          failedEngineName: string;
+          reason: string;
+          originalError: unknown;
+        };
+
+    const executeLockedOrParallel = async (): Promise<DispatchOutcome> => {
 
     const worker = this.workerRegistry.pickWorker(resolution.engine.type);
     const runId = `run-${randomUUID().slice(0, 10)}`;
@@ -977,6 +1055,25 @@ export class PmoOrchestrator {
       }
     }
 
+    const targetSessIdForResume = params.externalSessionTargetId || params.session.id;
+    const lastCompletedRun = this.db
+      .prepare(
+        `SELECT engine_id FROM task_runs
+         WHERE (session_id = ? OR (session_id = ? AND role_id = ?)) AND status = 'completed'
+         ORDER BY started_at DESC LIMIT 1`
+      )
+      .get(targetSessIdForResume, params.session.id, params.role.id) as
+      | { engine_id: string }
+      | undefined;
+    const switchedEngineMidSession = Boolean(
+      lastCompletedRun && lastCompletedRun.engine_id !== resolution.engine.id
+    );
+
+    const passiveHandoverNote =
+      switchedEngineMidSession || params._isFallbackRetry
+        ? this.buildPassiveHandoverSummary(targetSessIdForResume)
+        : '';
+
     const controlContextLine = `[CoveWorker 调度上下文] projectId=${params.project.id}, sessionId=${params.session.id}${params.goalId ? `, goalId=${params.goalId}` : ''}, spawnDepth=${params.session.spawnDepth ?? 0}`;
     const extraContextNote = [
       controlContextLine,
@@ -984,6 +1081,7 @@ export class PmoOrchestrator {
       ...capsuleParts,
       subagentRosterNote,
       dirtyWorkspaceNote,
+      passiveHandoverNote,
       params.extraContextNote || '',
     ]
       .filter(Boolean)
@@ -999,19 +1097,18 @@ export class PmoOrchestrator {
     });
 
     let effectiveResumeSessionId = params.resumeSessionId ?? null;
-    if (effectiveResumeSessionId) {
-      const targetSessId = params.externalSessionTargetId || params.session.id;
-      const lastCompletedRun = this.db
-        .prepare(
-          `SELECT engine_id FROM task_runs
-           WHERE (session_id = ? OR (session_id = ? AND role_id = ?)) AND status = 'completed'
-           ORDER BY started_at DESC LIMIT 1`
-        )
-        .get(targetSessId, params.session.id, params.role.id) as { engine_id: string } | undefined;
-      if (lastCompletedRun && lastCompletedRun.engine_id !== resolution.engine.id) {
-        effectiveResumeSessionId = null;
-      }
+    if (effectiveResumeSessionId && switchedEngineMidSession) {
+      effectiveResumeSessionId = null;
     }
+
+    const mcpToken = this.runTokens.issue({
+      projectId: params.project.id,
+      sessionId: params.session.id,
+      goalId: params.goalId,
+      permission: isWritable ? params.role.permission : 'read_only',
+      spawnDepth: params.session.spawnDepth ?? 0,
+    });
+    let rateLimitDetected = false;
 
     try {
       const result = await worker.execute(
@@ -1032,7 +1129,7 @@ export class PmoOrchestrator {
           systemPrompt: effectiveSystemPrompt,
           resumeSessionId: effectiveResumeSessionId,
           mcpConfigPath,
-          mcpHttpUrl,
+          mcpHttpUrl: `${mcpHttpUrl}&mcpToken=${encodeURIComponent(mcpToken)}`,
           mcpEnv,
         },
         {
@@ -1088,6 +1185,7 @@ export class PmoOrchestrator {
             }
           },
           onRateLimit: (engineId, message, cooldownMs) => {
+            rateLimitDetected = true;
             this.quotaTracker.markRateLimited(engineId, cooldownMs, message);
           },
         }
@@ -1146,21 +1244,41 @@ export class PmoOrchestrator {
       const doneRun = mapTaskRunRow(doneRow);
       this.broadcast?.({ type: 'run:status', payload: { run: doneRun } });
 
+      const combinedNotice = [
+        params._fallbackNotice,
+        resolution.degraded ? resolution.reason : undefined,
+      ]
+        .filter(Boolean)
+        .join('；');
+
       return {
-        run: doneRun,
-        finalText: result.finalText,
-        handoffSummary: result.handoffSummary,
-        trace: {
-          durationMs: finishedAt - now,
-          steps: [...traceSteps, ...result.steps],
-          artifactIds: result.artifactIds,
+        retryFallback: false,
+        result: {
+          run: doneRun,
+          finalText: result.finalText,
+          handoffSummary: result.handoffSummary,
+          trace: {
+            durationMs: finishedAt - now,
+            steps: [...traceSteps, ...result.steps],
+            artifactIds: result.artifactIds,
+          },
+          degradedNotice: combinedNotice || undefined,
         },
-        degradedNotice: resolution.degraded ? resolution.reason : undefined,
       };
     } catch (err) {
       const finishedAt = Date.now();
       const errMsg = err instanceof Error ? err.message : String(err);
       const isCancelled = /aborted/i.test(errMsg);
+      const rlCheck = detectRateLimitMessage(errMsg);
+      const isRateLimited = !isCancelled && (rateLimitDetected || rlCheck.matched);
+      if (isRateLimited && !rateLimitDetected) {
+        this.quotaTracker.markRateLimited(
+          resolution.engine.id,
+          rlCheck.cooldownMs || 30 * 60 * 1000,
+          errMsg
+        );
+      }
+
       this.db
         .prepare(
           `UPDATE task_runs SET status = ?, finished_at = ?, error = ? WHERE id = ?`
@@ -1179,13 +1297,43 @@ export class PmoOrchestrator {
         .prepare('SELECT * FROM task_runs WHERE id = ?')
         .get(runId) as Record<string, unknown>;
       this.broadcast?.({ type: 'run:status', payload: { run: mapTaskRunRow(failRow) } });
+
+      if (isRateLimited && !params._isFallbackRetry) {
+        return {
+          retryFallback: true,
+          failedEngineName: resolution.engine.name,
+          reason: errMsg,
+          originalError: err,
+        };
+      }
       throw err;
+    } finally {
+      this.runTokens.revoke(mcpToken);
     }
     };
 
-    return physicalLockKey
-      ? this.writeLock.withLock(physicalLockKey, executeLockedOrParallel)
-      : executeLockedOrParallel();
+    const outcome = physicalLockKey
+      ? await this.writeLock.withLock(physicalLockKey, executeLockedOrParallel)
+      : await executeLockedOrParallel();
+
+    if (outcome.retryFallback) {
+      const nextRes = this.quotaTracker.resolveEngineForRole(params.role, {
+        modelOverride: params.modelOverride,
+        effortOverride: params.effortOverride,
+      });
+      if (nextRes.engine.id !== resolution.engine.id && nextRes.engine.healthStatus === 'ok') {
+        const notice = `引擎 ${outcome.failedEngineName} 触发限流冷却，已自动由 ${nextRes.engine.name} 接手继续`;
+        return this.dispatchRoleTask({
+          ...params,
+          resumeSessionId: null,
+          _isFallbackRetry: true,
+          _fallbackNotice: notice,
+        });
+      }
+      throw outcome.originalError;
+    }
+
+    return outcome.result;
   }
 
   private saveRoleReplyMessage(params: {
