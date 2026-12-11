@@ -33,6 +33,7 @@ import { api } from '../lib/api';
 export type NavTab = 'chat' | 'board' | 'ideas' | 'roles' | 'skills' | 'engines' | 'delivery';
 export type RightPaneTab = 'overview' | 'review' | 'side_ask';
 export type SurfaceStyle = 'glass' | 'minimal';
+export const SCRATCH_PROJECT_ID = 'proj-scratch';
 
 function formatUpdateApiError(err: unknown, fallback: string): string {
   const msg = err instanceof Error ? err.message : fallback;
@@ -129,8 +130,13 @@ interface CoveState {
   goalActivityByGoalId: Record<string, GoalActivityEntry>;
 
   sessions: Session[];
+  scratchSessions: Session[];
   activeSessionId: string;
-  draftTask: { track: GoalTrack; parentGoalId?: string | null } | null;
+  draftTask: {
+    track: GoalTrack;
+    parentGoalId?: string | null;
+    targetProjectId: string | null;
+  } | null;
   sideAskSessionId: string | null;
   messagesBySession: Record<string, ChatMessage[]>;
   streamingBySession: Record<string, StreamingDraft | null>;
@@ -183,8 +189,13 @@ interface CoveState {
   selectSession: (sessionId: string) => Promise<void>;
   openPmoConsole: () => Promise<void>;
   openTaskCabin: (goalId: string) => Promise<void>;
-  startDraftTask: (track?: GoalTrack, parentGoalId?: string | null) => void;
+  startDraftTask: (
+    track?: GoalTrack,
+    parentGoalId?: string | null,
+    targetProjectId?: string | null
+  ) => void;
   setDraftTaskTrack: (track: GoalTrack) => void;
+  setDraftTaskTargetProject: (targetProjectId: string | null) => void;
   cancelDraftTask: () => void;
   submitDraftTask: (payload: {
     content: string;
@@ -255,6 +266,7 @@ export const useCoveStore = create<CoveState>((set, get) => ({
   goalActivityByGoalId: {},
 
   sessions: [],
+  scratchSessions: [],
   activeSessionId: 'sess-welcome',
   draftTask: null,
   sideAskSessionId: null,
@@ -316,15 +328,17 @@ export const useCoveStore = create<CoveState>((set, get) => ({
     document.documentElement.setAttribute('data-style', get().surfaceStyle);
     set({ loading: true });
     try {
-      const [projects, roles, engines, quotas, workers, channels, appUpdate] = await Promise.all([
-        api.getProjects(),
-        api.getRoles(),
-        api.getEngines(),
-        api.getQuota(),
-        api.getWorkers(),
-        api.getChannels(),
-        api.getUpdateState().catch(() => null),
-      ]);
+      const [projects, roles, engines, quotas, workers, channels, appUpdate, scratchSessions] =
+        await Promise.all([
+          api.getProjects(),
+          api.getRoles(),
+          api.getEngines(),
+          api.getQuota(),
+          api.getWorkers(),
+          api.getChannels(),
+          api.getUpdateState().catch(() => null),
+          api.getSessions(SCRATCH_PROJECT_ID).catch(() => []),
+        ]);
       const currentId = get().activeProjectId;
       const savedId = localStorage.getItem('cove-active-project');
       const activeProjectId =
@@ -341,6 +355,7 @@ export const useCoveStore = create<CoveState>((set, get) => ({
         workers,
         channels,
         appUpdate,
+        scratchSessions,
         daemonOnline: true,
       });
       await get().selectProject(activeProjectId);
@@ -531,16 +546,28 @@ export const useCoveStore = create<CoveState>((set, get) => ({
     }));
   },
 
-  startDraftTask: (track = 'main', parentGoalId = null) => {
+  startDraftTask: (track = 'main', parentGoalId = null, targetProjectId) => {
+    const resolvedTarget =
+      targetProjectId === undefined ? get().activeProjectId || null : targetProjectId;
     set({
-      draftTask: { track, parentGoalId },
+      draftTask: { track, parentGoalId, targetProjectId: resolvedTarget },
       activeNav: 'chat',
     });
   },
 
   setDraftTaskTrack: (track) => {
     set((s) => ({
-      draftTask: s.draftTask ? { ...s.draftTask, track } : { track, parentGoalId: null },
+      draftTask: s.draftTask
+        ? { ...s.draftTask, track }
+        : { track, parentGoalId: null, targetProjectId: get().activeProjectId || null },
+    }));
+  },
+
+  setDraftTaskTargetProject: (targetProjectId) => {
+    set((s) => ({
+      draftTask: s.draftTask
+        ? { ...s.draftTask, targetProjectId, parentGoalId: null }
+        : { track: 'main', parentGoalId: null, targetProjectId },
     }));
   },
 
@@ -551,35 +578,67 @@ export const useCoveStore = create<CoveState>((set, get) => ({
   submitDraftTask: async (payload) => {
     const draft = get().draftTask;
     if (!draft) return;
-    const pid = get().activeProjectId;
+
+    if (draft.targetProjectId === null) {
+      const firstLine =
+        payload.content
+          .split('\n')
+          .map((l) => l.trim())
+          .find(Boolean) || '';
+      const cleanTitle = firstLine.replace(/^#+\s*/, '').slice(0, 32) || '独立对话';
+      const created = await api.createSession({
+        projectId: SCRATCH_PROJECT_ID,
+        title: cleanTitle,
+        mode: 'pmo_chat',
+        pmoRole: 'task_overview',
+        roleId: payload.roleId || 'role-pmo',
+        goalId: null,
+      });
+      set((s) => ({
+        draftTask: null,
+        activeSessionId: created.id,
+        activeNav: 'chat',
+        scratchSessions: [created, ...s.scratchSessions.filter((x) => x.id !== created.id)],
+        messagesBySession: { ...s.messagesBySession, [created.id]: [] },
+      }));
+      void get().sendChat(created.id, payload);
+      return;
+    }
+
+    const targetPid = draft.targetProjectId;
+    if (targetPid !== get().activeProjectId) {
+      await get().selectProject(targetPid);
+    }
     const beforeGoalIds = new Set(get().goals.map((g) => g.id));
     set((s) => ({
       sendingSessionIds: { ...s.sendingSessionIds, __draft__: true },
     }));
     try {
-      const res = await api.launchTask(pid, {
+      const res = await api.launchTask(targetPid, {
         ...payload,
         track: draft.track,
         parentGoalId: draft.parentGoalId ?? null,
       });
       const [msgs, sessions] = await Promise.all([
         api.getMessages(res.session.id),
-        api.getSessions(pid),
+        api.getSessions(targetPid),
       ]);
+      localStorage.setItem('cove-active-project', targetPid);
       set((s) => ({
         draftTask: null,
+        activeProjectId: targetPid,
         activeSessionId: res.session.id,
         activeNav: 'chat',
         sessions,
         messagesBySession: { ...s.messagesBySession, [res.session.id]: msgs },
       }));
-      await Promise.all([get().refreshBoard(pid), get().refreshEnginesAndQuota()]);
+      await Promise.all([get().refreshBoard(targetPid), get().refreshEnginesAndQuota()]);
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : '启动新任务失败');
-      await get().refreshBoard(pid).catch(() => {});
+      await get().refreshBoard(targetPid).catch(() => {});
       const newestGoal = get().goals.find((g) => !beforeGoalIds.has(g.id));
       if (newestGoal) {
-        const sessions = await api.getSessions(pid).catch(() => get().sessions);
+        const sessions = await api.getSessions(targetPid).catch(() => get().sessions);
         const overview = sessions.find(
           (s) => s.goalId === newestGoal.id && s.pmoRole === 'task_overview'
         );
@@ -703,20 +762,32 @@ export const useCoveStore = create<CoveState>((set, get) => ({
     const updated = await api.updateSession(sessionId, { title });
     set((s) => ({
       sessions: s.sessions.map((x) => (x.id === updated.id ? updated : x)),
+      scratchSessions: s.scratchSessions.map((x) => (x.id === updated.id ? updated : x)),
     }));
   },
 
   archiveSession: async (sessionId, archived) => {
     const updated = await api.updateSession(sessionId, { archived });
     set((s) => {
-      const nextSessions = s.sessions.map((x) => (x.id === updated.id ? updated : x));
+      const isScratch = updated.projectId === SCRATCH_PROJECT_ID;
+      const nextSessions = isScratch
+        ? s.sessions
+        : s.sessions.map((x) => (x.id === updated.id ? updated : x));
+      const nextScratch = isScratch
+        ? s.scratchSessions.map((x) => (x.id === updated.id ? updated : x))
+        : s.scratchSessions;
       let nextActiveId = s.activeSessionId;
       if (archived && s.activeSessionId === sessionId) {
-        const nextCandidate = nextSessions.find((x) => x.mode !== 'side_ask' && !x.archived);
+        const nextCandidate = isScratch
+          ? nextScratch.find((x) => !x.archived) ||
+            nextSessions.find((x) => x.pmoRole === 'primary') ||
+            nextSessions.find((x) => x.mode !== 'side_ask' && !x.archived)
+          : nextSessions.find((x) => x.mode !== 'side_ask' && !x.archived);
         nextActiveId = nextCandidate?.id || '';
       }
       return {
         sessions: nextSessions,
+        scratchSessions: nextScratch,
         activeSessionId: nextActiveId,
       };
     });
@@ -725,13 +796,21 @@ export const useCoveStore = create<CoveState>((set, get) => ({
   deleteSession: async (sessionId) => {
     await api.deleteSession(sessionId);
     set((s) => {
+      const wasScratch = s.scratchSessions.some((x) => x.id === sessionId);
       const nextSessions = s.sessions.filter((x) => x.id !== sessionId);
-      const nextActiveId =
-        s.activeSessionId === sessionId
-          ? nextSessions.find((x) => x.mode !== 'side_ask' && !x.archived)?.id || ''
-          : s.activeSessionId;
+      const nextScratch = s.scratchSessions.filter((x) => x.id !== sessionId);
+      let nextActiveId = s.activeSessionId;
+      if (s.activeSessionId === sessionId) {
+        const nextCandidate = wasScratch
+          ? nextScratch.find((x) => !x.archived) ||
+            nextSessions.find((x) => x.pmoRole === 'primary') ||
+            nextSessions.find((x) => x.mode !== 'side_ask' && !x.archived)
+          : nextSessions.find((x) => x.mode !== 'side_ask' && !x.archived);
+        nextActiveId = nextCandidate?.id || '';
+      }
       return {
         sessions: nextSessions,
+        scratchSessions: nextScratch,
         activeSessionId: nextActiveId,
       };
     });
@@ -1110,15 +1189,26 @@ export const useCoveStore = create<CoveState>((set, get) => ({
             }
             case 'session:updated': {
               const updated = event.payload.session;
-              if (updated.projectId !== get().activeProjectId) break;
+              const isScratch = updated.projectId === SCRATCH_PROJECT_ID;
+              if (!isScratch && updated.projectId !== get().activeProjectId) break;
               const wasRunning =
                 Boolean(get().sendingSessionIds[updated.id]) ||
                 Boolean(get().streamingBySession[updated.id]) ||
-                get().sessions.some((x) => x.id === updated.id && x.status === 'running');
+                (isScratch ? get().scratchSessions : get().sessions).some(
+                  (x) => x.id === updated.id && x.status === 'running'
+                );
               set((s) => ({
-                sessions: s.sessions.some((x) => x.id === updated.id)
-                  ? s.sessions.map((x) => (x.id === updated.id ? updated : x))
-                  : [updated, ...s.sessions],
+                ...(isScratch
+                  ? {
+                      scratchSessions: s.scratchSessions.some((x) => x.id === updated.id)
+                        ? s.scratchSessions.map((x) => (x.id === updated.id ? updated : x))
+                        : [updated, ...s.scratchSessions],
+                    }
+                  : {
+                      sessions: s.sessions.some((x) => x.id === updated.id)
+                        ? s.sessions.map((x) => (x.id === updated.id ? updated : x))
+                        : [updated, ...s.sessions],
+                    }),
                 ...(updated.status !== 'running'
                   ? {
                       streamingBySession: { ...s.streamingBySession, [updated.id]: null },
@@ -1140,7 +1230,7 @@ export const useCoveStore = create<CoveState>((set, get) => ({
                     })
                     .catch(() => {});
                 }
-                void get().refreshBoard();
+                if (!isScratch) void get().refreshBoard();
                 void get().refreshEnginesAndQuota();
               }
               break;

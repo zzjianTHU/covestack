@@ -9,6 +9,7 @@ import { EngineQuotaView } from './components/EngineQuotaView';
 import { IdeaInbox } from './components/IdeaInbox';
 import { OnboardingWizardModal } from './components/OnboardingWizardModal';
 import { ProjectBoard } from './components/ProjectBoard';
+import { ProjectTopBar } from './components/ProjectTopBar';
 import { RightContextPane } from './components/RightContextPane';
 import { RoleBadgeWall } from './components/RoleBadgeWall';
 import { Sidebar } from './components/Sidebar';
@@ -23,6 +24,7 @@ export const App: React.FC = () => {
     activeNav,
     setActiveNav,
     sessions,
+    scratchSessions,
     projects,
     activeProjectId,
     engines,
@@ -82,7 +84,10 @@ export const App: React.FC = () => {
 
   const cmdMatches = useMemo(() => {
     const q = cmdQuery.trim().toLowerCase();
-    const activeSessions = sessions.filter((s) => !s.archived && s.mode !== 'side_ask');
+    const activeSessions = [
+      ...sessions.filter((s) => !s.archived && s.mode !== 'side_ask'),
+      ...scratchSessions.filter((s) => !s.archived),
+    ];
     return {
       sessions: activeSessions
         .filter((s) => !q || s.title.toLowerCase().includes(q))
@@ -91,7 +96,7 @@ export const App: React.FC = () => {
         .filter((p) => !q || p.name.toLowerCase().includes(q) || p.repoPath.toLowerCase().includes(q))
         .slice(0, 5),
     };
-  }, [cmdQuery, sessions, projects]);
+  }, [cmdQuery, sessions, scratchSessions, projects]);
 
   const isTauriDesktop =
     typeof window !== 'undefined' &&
@@ -111,20 +116,27 @@ export const App: React.FC = () => {
         <Sidebar />
 
         <main className="flex min-w-0 flex-1 overflow-hidden">
-          {activeNav === 'chat' && (
-            <>
-              <ChatWorkspace />
-              <RightContextPane />
-            </>
-          )}
-          {activeNav === 'board' && (
-            <div className="min-w-0 flex-1 overflow-hidden">
-              <ProjectBoard />
-            </div>
-          )}
-          {activeNav === 'ideas' && (
-            <div className="min-w-0 flex-1 overflow-hidden">
-              <IdeaInbox />
+          {(activeNav === 'chat' || activeNav === 'board' || activeNav === 'ideas') && (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              <ProjectTopBar />
+              <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                {activeNav === 'chat' && (
+                  <>
+                    <ChatWorkspace />
+                    <RightContextPane />
+                  </>
+                )}
+                {activeNav === 'board' && (
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    <ProjectBoard />
+                  </div>
+                )}
+                {activeNav === 'ideas' && (
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    <IdeaInbox />
+                  </div>
+                )}
+              </div>
             </div>
           )}
           {activeNav === 'roles' && (
@@ -252,14 +264,13 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  startDraftTask('main');
-                  setActiveNav('chat');
+                  startDraftTask('main', null, activeProjectId);
                   setCmdOpen(false);
                 }}
                 className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition hover:bg-[var(--cw-surface-hover)]"
               >
                 <Plus className="h-3.5 w-3.5 text-sky-400" />
-                <span className="font-medium">新建主线任务</span>
+                <span className="font-medium">新对话 / 新任务</span>
               </button>
 
               {cmdMatches.sessions.length > 0 && (

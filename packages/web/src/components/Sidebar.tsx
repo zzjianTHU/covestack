@@ -10,8 +10,7 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
-  KanbanSquare,
-  Lightbulb,
+  MessageSquare,
   Pencil,
   Plus,
   RotateCw,
@@ -23,7 +22,7 @@ import {
 } from 'lucide-react';
 import type { Goal, Project, Session } from '@coveworker/shared';
 import { api } from '../lib/api';
-import { useCoveStore, type NavTab } from '../store/useCoveStore';
+import { useCoveStore } from '../store/useCoveStore';
 import { AutoUpdateControl } from './AutoUpdateControl';
 import { MascotAvatar } from './MascotAvatar';
 
@@ -49,6 +48,7 @@ export const Sidebar: React.FC = () => {
     bootstrap,
     refreshBoard,
     sessions,
+    scratchSessions,
     activeSessionId,
     draftTask,
     selectSession,
@@ -63,8 +63,6 @@ export const Sidebar: React.FC = () => {
     cleanupEmptySessions,
     roles,
     goals,
-    ideas,
-    decisions,
     openIncidents,
     showToast,
   } = useCoveStore();
@@ -85,6 +83,7 @@ export const Sidebar: React.FC = () => {
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingSessionTitle, setEditingSessionTitle] = useState('');
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const [scratchArchivedOpen, setScratchArchivedOpen] = useState(false);
   const [collapsedGoalTrees, setCollapsedGoalTrees] = useState<Record<string, boolean>>({});
   const [summonGoalId, setSummonGoalId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
@@ -122,12 +121,9 @@ export const Sidebar: React.FC = () => {
   };
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0];
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
-
-  const pendingDecisions = decisions.filter((d) => d.status === 'pending').length;
-  const stalledGoals = goals.filter((g) => g.runtimeHealth === 'stalled').length;
-  const boardBadge = pendingDecisions + stalledGoals;
-  const inboxIdeas = ideas.filter((i) => i.status === 'inbox').length;
+  const activeSession =
+    scratchSessions.find((s) => s.id === activeSessionId) ||
+    sessions.find((s) => s.id === activeSessionId);
 
   const primaryPmoSession = sessions.find((s) => s.pmoRole === 'primary');
   const pmoArchivedShifts = sessions.filter((s) => s.pmoRole === 'archived_readonly');
@@ -166,29 +162,8 @@ export const Sidebar: React.FC = () => {
 
   const activeWorkerCount = workers.reduce((sum, w) => sum + w.activeRunCount, 0);
   const visibleQuotas = quotas.filter((q) => q.engineType !== 'mock').slice(0, 3);
-
-  const navItems: {
-    id: NavTab;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-    badgeTone?: 'amber' | 'neutral';
-  }[] = [
-    {
-      id: 'board',
-      label: '项目看板',
-      icon: <KanbanSquare className="h-3.5 w-3.5" />,
-      badge: boardBadge || undefined,
-      badgeTone: stalledGoals > 0 || pendingDecisions > 0 ? 'amber' : 'neutral',
-    },
-    {
-      id: 'ideas',
-      label: '灵感表',
-      icon: <Lightbulb className="h-3.5 w-3.5" />,
-      badge: inboxIdeas || undefined,
-      badgeTone: 'neutral',
-    },
-  ];
+  const activeScratchSessions = scratchSessions.filter((s) => !s.archived && s.mode !== 'side_ask');
+  const archivedScratchSessions = scratchSessions.filter((s) => s.archived && s.mode !== 'side_ask');
 
   const handleQuickOpenFolder = async () => {
     if (pickingFolder) return;
@@ -692,14 +667,6 @@ export const Sidebar: React.FC = () => {
           <div className="flex items-center gap-0.5">
             <button
               type="button"
-              onClick={() => openManageProject(activeProject)}
-              title="管理当前工作区"
-              className="rounded-full p-1.5 text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-            >
-              <Settings2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
               onClick={() => void handleQuickOpenFolder()}
               disabled={pickingFolder}
               title="打开项目文件夹"
@@ -711,36 +678,22 @@ export const Sidebar: React.FC = () => {
         </div>
       </div>
 
-      {/* Primary Actions + Global Views */}
-      <div className="space-y-0.5 px-2.5">
-        <div className="mb-1 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => startDraftTask('main')}
-            className={`flex flex-1 items-center gap-2 rounded-xl px-3 py-1.5 text-[12.5px] font-medium transition ${
-              activeNav === 'chat' && draftTask?.track === 'main'
-                ? 'bg-[var(--cw-active-pill)] text-[var(--cw-active-pill-text)]'
-                : 'text-[var(--cw-text)] hover:bg-[var(--cw-surface-hover)]'
-            }`}
-          >
-            <Plus className="h-3.5 w-3.5 text-[var(--cw-accent)]" />
-            <span>新任务</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => startDraftTask('side')}
-            title="新建支线快任务"
-            className={`rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition ${
-              activeNav === 'chat' && draftTask?.track === 'side'
-                ? 'bg-emerald-500/15 text-emerald-500'
-                : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
-            }`}
-          >
-            + 支线
-          </button>
-        </div>
+      {/* Primary Global CTA + Global Genies */}
+      <div className="space-y-1 px-2.5">
+        <button
+          type="button"
+          onClick={() => startDraftTask('main', null, activeProjectId)}
+          className={`flex w-full items-center gap-2 rounded-xl border px-3 py-1.5 text-[12.5px] font-medium transition ${
+            activeNav === 'chat' && draftTask
+              ? 'border-[var(--cw-border-strong)] bg-[var(--cw-active-pill)] text-[var(--cw-active-pill-text)] shadow-xs'
+              : 'border-[var(--cw-border)] bg-[var(--cw-surface)]/70 text-[var(--cw-text)] hover:border-[var(--cw-border-strong)] hover:bg-[var(--cw-surface-hover)]'
+          }`}
+        >
+          <Plus className="h-3.5 w-3.5 text-[var(--cw-accent)]" />
+          <span>新对话 / 新任务</span>
+        </button>
 
-        {/* Genies Team Wall */}
+        {/* Genies Team Wall (Global across projects) */}
         <button
           type="button"
           onClick={() => setActiveNav('roles')}
@@ -760,38 +713,6 @@ export const Sidebar: React.FC = () => {
             </span>
           )}
         </button>
-
-        {navItems.map((item) => {
-          const active = activeNav === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveNav(item.id)}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-[12.5px] transition ${
-                active
-                  ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
-                  : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                {item.icon}
-                <span>{item.label}</span>
-              </span>
-              {item.badge !== undefined && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                    item.badgeTone === 'amber'
-                      ? 'bg-amber-500/20 text-amber-500'
-                      : 'bg-[var(--cw-surface-hover)] text-[var(--cw-text-muted)]'
-                  }`}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
       </div>
 
       {/* Scrollable Finder / Codex Style Workspace Folder Tree */}
@@ -855,9 +776,19 @@ export const Sidebar: React.FC = () => {
                   onClick={() => {
                     if (!isCurrent) {
                       setCollapsedProjects((prev) => ({ ...prev, [proj.id]: false }));
-                      setActiveNav('chat');
+                      if (
+                        activeNav !== 'chat' &&
+                        activeNav !== 'board' &&
+                        activeNav !== 'ideas'
+                      ) {
+                        setActiveNav('chat');
+                      }
                       void selectProject(proj.id);
-                    } else if (activeNav !== 'chat') {
+                    } else if (
+                      activeNav !== 'chat' &&
+                      activeNav !== 'board' &&
+                      activeNav !== 'ideas'
+                    ) {
                       setCollapsedProjects((prev) => ({ ...prev, [proj.id]: false }));
                       void openPmoConsole();
                     } else {
@@ -889,7 +820,9 @@ export const Sidebar: React.FC = () => {
 
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="hidden shrink-0 items-center gap-0.5 group-hover:flex"
+                    className={`shrink-0 items-center gap-0.5 ${
+                      isCurrent ? 'flex' : 'hidden group-hover:flex'
+                    }`}
                   >
                     <button
                       type="button"
@@ -899,7 +832,7 @@ export const Sidebar: React.FC = () => {
                           await selectProject(proj.id);
                         }
                         setCollapsedProjects((prev) => ({ ...prev, [proj.id]: false }));
-                        startDraftTask('main');
+                        startDraftTask('main', null, proj.id);
                       }}
                       className="rounded-md p-1 text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface)] hover:text-[var(--cw-text)]"
                     >
@@ -909,7 +842,9 @@ export const Sidebar: React.FC = () => {
                       type="button"
                       title={`配置「${proj.name}」`}
                       onClick={() => openManageProject(proj)}
-                      className="rounded-md p-1 text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface)] hover:text-[var(--cw-text)]"
+                      className={`rounded-md p-1 text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface)] hover:text-[var(--cw-text)] ${
+                        isCurrent ? 'opacity-0 group-hover:opacity-100' : ''
+                      }`}
                     >
                       <Settings2 className="h-3 w-3" />
                     </button>
@@ -1346,6 +1281,188 @@ export const Sidebar: React.FC = () => {
             );
           })}
         </div>
+
+        {/* Standalone Uncategorized Scratch Chats */}
+        {(activeScratchSessions.length > 0 || archivedScratchSessions.length > 0) && (
+          <div className="border-t border-[var(--cw-border)]/60 pt-2.5">
+            <div className="mb-1 flex items-center justify-between px-2">
+              <span className="text-[11px] font-medium text-[var(--cw-text-faint)]">
+                独立对话 ({activeScratchSessions.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => startDraftTask('main', null, null)}
+                title="新建独立对话（不归属项目）"
+                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+              >
+                <Plus className="h-3 w-3" />
+                <span>新建</span>
+              </button>
+            </div>
+
+            <div className="space-y-0.5">
+              {activeScratchSessions.map((sess) => {
+                const isSelected =
+                  activeNav === 'chat' && !draftTask && activeSessionId === sess.id;
+                const isRenaming = editingSessionId === sess.id;
+                return (
+                  <div
+                    key={sess.id}
+                    onClick={() => {
+                      if (!isRenaming) void selectSession(sess.id);
+                    }}
+                    onContextMenu={(e) =>
+                      openContextMenu(
+                        e,
+                        [
+                          {
+                            label: '重命名',
+                            icon: <Pencil className="h-3.5 w-3.5" />,
+                            onClick: () => {
+                              setEditingSessionId(sess.id);
+                              setEditingSessionTitle(sess.title);
+                            },
+                          },
+                          {
+                            label: '归档',
+                            icon: <Archive className="h-3.5 w-3.5" />,
+                            onClick: () => archiveSession(sess.id, true),
+                          },
+                          {
+                            label: '删除对话',
+                            icon: <Trash2 className="h-3.5 w-3.5" />,
+                            danger: true,
+                            onClick: () => handleDeleteSessionWithToast(sess),
+                          },
+                        ],
+                        sess.title
+                      )
+                    }
+                    className={`group flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition ${
+                      isSelected
+                        ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
+                        : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
+                    }`}
+                  >
+                    <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                    {isRenaming ? (
+                      <input
+                        autoFocus
+                        value={editingSessionTitle}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setEditingSessionTitle(e.target.value)}
+                        onBlur={() => void handleCommitRename(sess.id)}
+                        onKeyDown={(e) => {
+                          const nativeEv = e.nativeEvent as KeyboardEvent;
+                          if (nativeEv.isComposing || nativeEv.keyCode === 229) {
+                            return;
+                          }
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleCommitRename(sess.id);
+                          } else if (e.key === 'Escape') {
+                            setEditingSessionId(null);
+                          }
+                        }}
+                        className="min-w-0 flex-1 rounded-lg bg-[var(--cw-bg)]/80 px-2 py-0.5 text-[12px] outline-none ring-1 ring-[var(--cw-accent)]"
+                      />
+                    ) : (
+                      <span className="min-w-0 flex-1 truncate">{sess.title}</span>
+                    )}
+                    {sess.status === 'running' && (
+                      <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" />
+                    )}
+                    {!isRenaming && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="hidden shrink-0 items-center gap-0.5 group-hover:flex"
+                      >
+                        <button
+                          type="button"
+                          title="重命名"
+                          onClick={() => {
+                            setEditingSessionId(sess.id);
+                            setEditingSessionTitle(sess.title);
+                          }}
+                          className="rounded-full p-1 text-[var(--cw-text-faint)] hover:bg-[var(--cw-surface-strong)] hover:text-[var(--cw-text)]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="归档"
+                          onClick={() => void archiveSession(sess.id, true)}
+                          className="rounded-full p-1 text-[var(--cw-text-faint)] hover:bg-[var(--cw-surface-strong)] hover:text-[var(--cw-text)]"
+                        >
+                          <Archive className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="删除"
+                          onClick={() => void handleDeleteSessionWithToast(sess)}
+                          className="rounded-full p-1 text-[var(--cw-text-faint)] hover:bg-rose-500/15 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {archivedScratchSessions.length > 0 && (
+              <div className="mt-1">
+                <button
+                  type="button"
+                  onClick={() => setScratchArchivedOpen((v) => !v)}
+                  className="flex w-full items-center gap-1 px-2 py-1 text-[10.5px] font-medium text-[var(--cw-text-faint)] hover:text-[var(--cw-text-muted)]"
+                >
+                  {scratchArchivedOpen ? (
+                    <ChevronDown className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>已归档 ({archivedScratchSessions.length})</span>
+                </button>
+                {scratchArchivedOpen && (
+                  <div className="mt-0.5 space-y-0.5">
+                    {archivedScratchSessions.map((sess) => (
+                      <div
+                        key={sess.id}
+                        onClick={() => void selectSession(sess.id)}
+                        className="group flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-1 text-left text-[11.5px] text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text-muted)]"
+                      >
+                        <span className="min-w-0 flex-1 truncate">{sess.title}</span>
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="hidden shrink-0 items-center gap-0.5 group-hover:flex"
+                        >
+                          <button
+                            type="button"
+                            title="恢复"
+                            onClick={() => void archiveSession(sess.id, false)}
+                            className="rounded-full p-1 hover:bg-[var(--cw-surface-strong)] hover:text-[var(--cw-text)]"
+                          >
+                            <ArchiveRestore className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            title="删除"
+                            onClick={() => void handleDeleteSessionWithToast(sess)}
+                            className="rounded-full p-1 hover:bg-rose-500/15 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Bottom-Left Compact Daemon & Engine Status Card */}

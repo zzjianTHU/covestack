@@ -8,25 +8,20 @@ import {
   ChevronRight,
   Circle,
   FileText,
+  FolderGit2,
   GitBranch,
   GitMerge,
   HelpCircle,
-  Layers,
   Lightbulb,
-  Moon,
-  MoreHorizontal,
-  PanelRight,
+  MessageSquare,
   Pause,
   Play,
   Plus,
   Repeat,
-  Rocket,
   RotateCw,
   SlidersHorizontal,
   Sparkles,
-  Split,
   Square,
-  Sun,
   Terminal,
   Trash2,
   Users,
@@ -34,7 +29,7 @@ import {
 } from 'lucide-react';
 import type { ChatAttachment, ChatMessage, QuestionPromptCard, Role } from '@coveworker/shared';
 import { api } from '../lib/api';
-import { useCoveStore } from '../store/useCoveStore';
+import { SCRATCH_PROJECT_ID, useCoveStore } from '../store/useCoveStore';
 import { MarkdownContent } from './MarkdownContent';
 import { MascotAvatar } from './MascotAvatar';
 import { DecisionPopover } from './DecisionModal';
@@ -76,11 +71,9 @@ const BUILTIN_SLASH_COMMANDS: SlashMenuItem[] = [
 
 export const ChatWorkspace: React.FC = () => {
   const {
-    theme,
-    toggleTheme,
-    surfaceStyle,
-    toggleSurfaceStyle,
+    projects,
     sessions,
+    scratchSessions,
     activeSessionId,
     activeProjectId,
     draftTask,
@@ -95,8 +88,6 @@ export const ChatWorkspace: React.FC = () => {
     roles,
     skills,
     engines,
-    rightPaneOpen,
-    setRightPaneOpen,
     setRightPaneTab,
     clearSessionPlan,
     activeDecisionModal,
@@ -106,8 +97,8 @@ export const ChatWorkspace: React.FC = () => {
     openTaskCabin,
     startDraftTask,
     setDraftTaskTrack,
+    setDraftTaskTargetProject,
     submitDraftTask,
-    rotatePrimaryPmo,
     handoffNextStage,
     mergeWorktreeLocal,
     sendChat,
@@ -128,7 +119,6 @@ export const ChatWorkspace: React.FC = () => {
   const [mentionIndex, setMentionIndex] = useState(0);
   const [skillQuery, setSkillQuery] = useState<string | null>(null);
   const [skillIndex, setSkillIndex] = useState(0);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [mergingWt, setMergingWt] = useState(false);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
@@ -170,13 +160,15 @@ export const ChatWorkspace: React.FC = () => {
     return () => document.removeEventListener('mousedown', onMouseDown);
   }, []);
 
-  const session = draftTask ? undefined : sessions.find((s) => s.id === activeSessionId);
+  const session = draftTask
+    ? undefined
+    : scratchSessions.find((s) => s.id === activeSessionId) ||
+      sessions.find((s) => s.id === activeSessionId);
+  const isScratchSession = Boolean(!draftTask && session?.projectId === SCRATCH_PROJECT_ID);
   const activeGoal =
-    !draftTask && session?.goalId ? goals.find((g) => g.id === session.goalId) : undefined;
-  const overviewSession = activeGoal
-    ? sessions.find((s) => s.goalId === activeGoal.id && s.pmoRole === 'task_overview') ||
-      sessions.find((s) => s.goalId === activeGoal.id)
-    : undefined;
+    !draftTask && !isScratchSession && session?.goalId
+      ? goals.find((g) => g.id === session.goalId)
+      : undefined;
   const activeTaskWorktree = activeGoal
     ? worktrees.find(
         (w) =>
@@ -187,12 +179,13 @@ export const ChatWorkspace: React.FC = () => {
       )
     : undefined;
 
-  const isPmoConsole =
+  const isReadOnlyShift = !draftTask && !isScratchSession && session?.pmoRole === 'archived_readonly';
+  const isTaskGenieSub = !draftTask && !isScratchSession && session?.pmoRole === 'task_genie';
+  const isTaskOverviewLead =
     !draftTask &&
-    (session?.pmoRole === 'primary' || session?.pmoRole === 'archived_readonly');
-  const isReadOnlyShift = !draftTask && session?.pmoRole === 'archived_readonly';
-  const isTaskGenieSub = !draftTask && session?.pmoRole === 'task_genie';
-  const isTaskOverviewLead = !draftTask && session?.pmoRole === 'task_overview';
+    !isScratchSession &&
+    Boolean(session?.goalId) &&
+    session?.pmoRole === 'task_overview';
   const isRoleLocked = isTaskGenieSub || isTaskOverviewLead;
 
   const messages: ChatMessage[] = draftTask
@@ -226,7 +219,6 @@ export const ChatWorkspace: React.FC = () => {
     } else if (session?.roleId) {
       setSelectedRoleId(session.roleId);
     }
-    setMoreMenuOpen(false);
     setComposerOptsOpen(false);
   }, [draftTask, session?.id, session?.roleId, session?.pmoRole, activeGoal?.assignedRoleId]);
 
@@ -235,7 +227,6 @@ export const ChatWorkspace: React.FC = () => {
 
   const activeRole = roleMap.get(selectedRoleId) || roles[0];
   const activeEngine = activeRole ? engineMap.get(activeRole.primaryEngineId) : undefined;
-  const subSessionRole = isTaskGenieSub && session?.roleId ? roleMap.get(session.roleId) : undefined;
 
   const hasConversationMessages = useMemo(
     () => messages.some((m) => m.senderType !== 'system'),
@@ -452,7 +443,7 @@ export const ChatWorkspace: React.FC = () => {
       const loopPrompt = match[3].trim();
       try {
         await api.createLoop({
-          projectId: activeProjectId,
+          projectId: session?.projectId || activeProjectId,
           sessionId: activeSessionId,
           goalId: activeGoal?.id ?? null,
           prompt: loopPrompt,
@@ -486,18 +477,6 @@ export const ChatWorkspace: React.FC = () => {
       permissionPreset,
       attachments: currentAttachments.length ? currentAttachments : undefined,
     });
-  };
-
-  const handleToggleGoalTrack = async () => {
-    if (!activeGoal) return;
-    const nextTrack = activeGoal.track === 'side' ? 'main' : 'side';
-    try {
-      await api.updateGoal(activeGoal.id, { track: nextTrack });
-      await refreshBoard();
-      showToast(nextTrack === 'main' ? '已升格为主线任务' : '已转为支线快任务');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '切换任务轨道失败');
-    }
   };
 
   const handleHandoffNext = async () => {
@@ -1401,171 +1380,6 @@ export const ChatWorkspace: React.FC = () => {
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
-      {/* Borderless Floating Top Bar: Minimal Breadcrumb + Floating Dual Pills */}
-      <header className="flex h-14 shrink-0 items-center justify-between px-6">
-        <div className="flex min-w-0 items-center gap-2 text-[13px]">
-          {activeGoal ? (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => overviewSession && void selectSession(overviewSession.id)}
-                className={`truncate transition ${
-                  isTaskGenieSub
-                    ? 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
-                    : 'font-semibold text-[var(--cw-text)]'
-                }`}
-              >
-                {activeGoal.title}
-              </button>
-              {isTaskGenieSub && subSessionRole && (
-                <>
-                  <span className="text-[var(--cw-text-faint)]">/</span>
-                  <span className="inline-flex shrink-0 items-center gap-1.5 font-semibold text-[var(--cw-text)]">
-                    <MascotAvatar
-                      avatarKey={subSessionRole.avatarKey}
-                      accentColor={subSessionRole.accentColor}
-                      size={18}
-                    />
-                    <span>{subSessionRole.name}</span>
-                  </span>
-                </>
-              )}
-              {isSending && (
-                <span className="ml-1 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-blue-400" />
-              )}
-            </div>
-          ) : !isCenteredHero ? (
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate font-semibold text-[var(--cw-text)]">
-                {session?.title || 'PMO 指挥台'}
-              </span>
-              {isReadOnlyShift && (
-                <span className="rounded-full bg-[var(--cw-card-soft)] px-2 py-0.5 text-[10.5px] text-[var(--cw-text-muted)]">
-                  只读
-                </span>
-              )}
-              {isSending && (
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-400" />
-              )}
-            </div>
-          ) : (
-            <div />
-          )}
-        </div>
-
-        {/* Top-Right Minimalist Floating Dual Pills */}
-        <div className="flex shrink-0 items-center gap-2">
-          {/* Left Floating Pill: Shift / Task Menu + Theme */}
-          <div className="cw-floating-pill relative inline-flex items-center gap-0.5 rounded-full p-1">
-            {isPmoConsole && !isReadOnlyShift && (
-              <button
-                type="button"
-                onClick={() => void rotatePrimaryPmo()}
-                title="PMO 换班"
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-              >
-                <RotateCw className="h-3.5 w-3.5" />
-                <span>换班</span>
-              </button>
-            )}
-
-            {isReadOnlyShift && (
-              <button
-                type="button"
-                onClick={() => void openPmoConsole()}
-                className="rounded-full bg-blue-600 px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:bg-blue-500"
-              >
-                回到当班
-              </button>
-            )}
-
-            {activeGoal && (
-              <button
-                type="button"
-                title="更多任务操作"
-                onClick={() => setMoreMenuOpen((v) => !v)}
-                className="rounded-full p-1.5 text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </button>
-            )}
-
-            {((isPmoConsole && !isReadOnlyShift) || isReadOnlyShift || activeGoal) && (
-              <span className="mx-0.5 h-3.5 w-px bg-[var(--cw-border-strong)]" />
-            )}
-
-            <button
-              type="button"
-              onClick={toggleSurfaceStyle}
-              title={
-                surfaceStyle === 'glass'
-                  ? '界面风格：玻璃拟态（点击切换极简黑白灰）'
-                  : '界面风格：极简黑白灰（点击切换玻璃拟态）'
-              }
-              className={`rounded-full p-1.5 transition ${
-                surfaceStyle === 'minimal'
-                  ? 'bg-[var(--cw-active-pill)] text-[var(--cw-active-pill-text)]'
-                  : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={theme === 'dark' ? '切换浅色' : '切换暗色'}
-              className="rounded-full p-1.5 text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-            >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            </button>
-
-            {moreMenuOpen && activeGoal && (
-              <div className="cw-popover absolute right-0 top-full z-30 mt-2 w-40 rounded-2xl p-1.5 text-[11.5px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    void handleToggleGoalTrack();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-                >
-                  <Rocket className="h-3.5 w-3.5" />
-                  <span>{activeGoal.track === 'side' ? '升格为主线' : '转为支线'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    startDraftTask('side', activeGoal.id);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-                >
-                  <Split className="h-3.5 w-3.5" />
-                  <span>拆出支线</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Right Floating Pill: Toggle Right Drawer */}
-          <div className="cw-floating-pill inline-flex items-center rounded-full p-1">
-            <button
-              type="button"
-              onClick={() => setRightPaneOpen(!rightPaneOpen)}
-              title={rightPaneOpen ? '收起右侧抽屉' : '打开右侧抽屉'}
-              className={`rounded-full p-1.5 transition ${
-                rightPaneOpen
-                  ? 'bg-[var(--cw-active-pill)] text-[var(--cw-active-pill-text)]'
-                  : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
-              }`}
-            >
-              <PanelRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      </header>
-
       {/* Main Content Area: Centered Hero OR Conversation Stream */}
       {isCenteredHero ? (
         <div className="flex flex-1 flex-col items-center justify-center px-6 pb-12">
@@ -1586,58 +1400,126 @@ export const ChatWorkspace: React.FC = () => {
             />
             <h1 className="mt-3.5 text-[24px] font-semibold tracking-tight text-[var(--cw-text)]">
               {draftTask
-                ? draftTask.track === 'side'
-                  ? '开始一条支线快任务'
-                  : '开始一项主线任务'
-                : activeGoal
-                  ? activeGoal.title
-                  : '有什么我可以帮你的？'}
+                ? draftTask.targetProjectId === null
+                  ? '开始一段独立对话'
+                  : draftTask.track === 'side'
+                    ? '开始一条支线快任务'
+                    : '开始一项主线任务'
+                : isScratchSession
+                  ? session?.title || '独立对话'
+                  : activeGoal
+                    ? activeGoal.title
+                    : '有什么我可以帮你的？'}
             </h1>
+            {draftTask?.targetProjectId === null && (
+              <p className="mt-1.5 text-xs text-[var(--cw-text-faint)]">
+                不归属具体项目 · 不进项目看板 · 独立草稿目录运行
+              </p>
+            )}
           </div>
 
           {/* Centered Sky-Blue Glow Composer */}
           {composerElement}
 
-          {/* Centered Mode Switcher Pills */}
-          <div className="relative z-10 mt-5 inline-flex items-center gap-1 rounded-full bg-[var(--cw-card-soft)] p-1 text-[12px]">
-            <button
-              type="button"
-              onClick={() => void openPmoConsole()}
-              className={`rounded-full px-3.5 py-1.5 transition ${
-                !draftTask && !activeGoal
-                  ? 'bg-[var(--cw-surface-strong)] font-medium text-[var(--cw-text)] shadow-xs'
-                  : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
-              }`}
-            >
-              对话 (PMO)
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                draftTask ? setDraftTaskTrack('main') : startDraftTask('main')
-              }
-              className={`rounded-full px-3.5 py-1.5 transition ${
-                draftTask?.track === 'main'
-                  ? 'bg-[var(--cw-surface-strong)] font-medium text-[var(--cw-text)] shadow-xs'
-                  : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
-              }`}
-            >
-              主线任务
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                draftTask ? setDraftTaskTrack('side') : startDraftTask('side')
-              }
-              className={`rounded-full px-3.5 py-1.5 transition ${
-                draftTask?.track === 'side'
-                  ? 'bg-[var(--cw-surface-strong)] font-medium text-[var(--cw-text)] shadow-xs'
-                  : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
-              }`}
-            >
-              支线任务
-            </button>
-          </div>
+          {/* Centered Target & Mode Switcher */}
+          {draftTask ? (
+            <div className="relative z-10 mt-5 flex flex-wrap items-center justify-center gap-2.5 text-[12px]">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cw-card-soft)] px-2.5 py-1">
+                <span className="text-[11px] text-[var(--cw-text-faint)]">归属</span>
+                <GlassSelect
+                  size="sm"
+                  variant="ghost"
+                  menuMinWidth={210}
+                  value={draftTask.targetProjectId ?? '__scratch__'}
+                  onChange={(val) =>
+                    setDraftTaskTargetProject(val === '__scratch__' ? null : val)
+                  }
+                  options={[
+                    ...projects.map((p) => ({
+                      value: p.id,
+                      label: p.name,
+                      group: '工作区项目',
+                      subLabel: p.repoPath,
+                      icon: <FolderGit2 className="h-3.5 w-3.5 text-[var(--cw-accent)]" />,
+                    })),
+                    {
+                      value: '__scratch__',
+                      label: '独立对话（未归类）',
+                      group: '不归属项目',
+                      subLabel: '通用问答 / 调研草稿，不进项目看板',
+                      icon: <MessageSquare className="h-3.5 w-3.5 text-[var(--cw-text-muted)]" />,
+                    },
+                  ]}
+                />
+              </div>
+
+              {draftTask.targetProjectId !== null && (
+                <div className="inline-flex items-center gap-1 rounded-full bg-[var(--cw-card-soft)] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setDraftTaskTrack('main')}
+                    className={`rounded-full px-3 py-1 transition ${
+                      draftTask.track === 'main'
+                        ? 'bg-[var(--cw-surface-strong)] font-medium text-[var(--cw-text)] shadow-xs'
+                        : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
+                    }`}
+                  >
+                    主线任务
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraftTaskTrack('side')}
+                    className={`rounded-full px-3 py-1 transition ${
+                      draftTask.track === 'side'
+                        ? 'bg-[var(--cw-surface-strong)] font-medium text-[var(--cw-text)] shadow-xs'
+                        : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
+                    }`}
+                  >
+                    支线快任务
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="relative z-10 mt-5 inline-flex flex-wrap items-center justify-center gap-1 rounded-full bg-[var(--cw-card-soft)] p-1 text-[12px]">
+              <button
+                type="button"
+                onClick={() => void openPmoConsole()}
+                className={`rounded-full px-3.5 py-1.5 transition ${
+                  !isScratchSession && !activeGoal
+                    ? 'bg-[var(--cw-surface-strong)] font-medium text-[var(--cw-text)] shadow-xs'
+                    : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
+                }`}
+              >
+                对话 (PMO)
+              </button>
+              <button
+                type="button"
+                onClick={() => startDraftTask('main', null, activeProjectId)}
+                className="rounded-full px-3.5 py-1.5 text-[var(--cw-text-muted)] transition hover:text-[var(--cw-text)]"
+              >
+                主线任务
+              </button>
+              <button
+                type="button"
+                onClick={() => startDraftTask('side', null, activeProjectId)}
+                className="rounded-full px-3.5 py-1.5 text-[var(--cw-text-muted)] transition hover:text-[var(--cw-text)]"
+              >
+                支线任务
+              </button>
+              <button
+                type="button"
+                onClick={() => startDraftTask('main', null, null)}
+                className={`rounded-full px-3.5 py-1.5 transition ${
+                  isScratchSession
+                    ? 'bg-[var(--cw-surface-strong)] font-medium text-[var(--cw-text)] shadow-xs'
+                    : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
+                }`}
+              >
+                独立对话
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <>

@@ -666,4 +666,59 @@ describe('Phase 1A Foundation', () => {
       await runtime.close();
     }
   });
+
+  it('7. manages hidden standalone scratch workspace (proj-scratch) without polluting project list or goals', async () => {
+    const dataDir = makeTempDir('cove-scratch-');
+    const runtime: DaemonRuntime = createDaemonRuntime({
+      paths: makePaths(dataDir),
+      defaultRepoPath: dataDir,
+      skipInitialHealthCheck: true,
+      seedDemoData: true,
+      disableAutoResume: true,
+      disableAutoUpdateCheck: true,
+    });
+    await new Promise<void>((resolve) => runtime.server.listen(0, '127.0.0.1', resolve));
+    const addr = runtime.server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+      const projRes = await fetch(`${baseUrl}/api/projects`);
+      expect(projRes.status).toBe(200);
+      const projects = (await projRes.json()) as Array<{ id: string }>;
+      expect(projects.some((p) => p.id === 'proj-scratch')).toBe(false);
+
+      const delRes = await fetch(`${baseUrl}/api/projects/proj-scratch`, {
+        method: 'DELETE',
+      });
+      expect(delRes.status).toBe(400);
+
+      const createSessRes = await fetch(`${baseUrl}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: 'proj-scratch',
+          title: '调研 WebRTC 穿透',
+          mode: 'pmo_chat',
+          pmoRole: 'task_overview',
+          roleId: 'role-pmo',
+        }),
+      });
+      expect(createSessRes.status).toBe(201);
+      const created = (await createSessRes.json()) as { id: string; projectId: string; goalId: string | null };
+      expect(created.projectId).toBe('proj-scratch');
+      expect(created.goalId).toBeNull();
+
+      const listScratchRes = await fetch(`${baseUrl}/api/sessions?projectId=proj-scratch`);
+      expect(listScratchRes.status).toBe(200);
+      const scratchList = (await listScratchRes.json()) as Array<{ id: string }>;
+      expect(scratchList.some((s) => s.id === created.id)).toBe(true);
+
+      const boardGoals = runtime.db
+        .prepare('SELECT id FROM goals WHERE project_id = ?')
+        .all('proj-scratch');
+      expect(boardGoals).toHaveLength(0);
+    } finally {
+      await runtime.close();
+    }
+  });
 });

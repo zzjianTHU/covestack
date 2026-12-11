@@ -195,6 +195,25 @@ function resolveWebDistDir(): string | null {
   return null;
 }
 
+export const SCRATCH_PROJECT_ID = 'proj-scratch';
+
+function ensureScratchProject(db: DbHandle, dataDir: string): void {
+  const scratchDir = path.join(dataDir, 'scratch');
+  fs.mkdirSync(scratchDir, { recursive: true });
+  const now = Date.now();
+  const profile = JSON.stringify({
+    autoCreatePr: false,
+    maxReviewRounds: 1,
+    autoMergeLowRisk: false,
+    autoCleanupWorktree: false,
+    blockDestructiveDb: true,
+  });
+  db.prepare(
+    `INSERT OR IGNORE INTO projects (id, name, repo_path, default_branch, first_principles, delivery_profile, created_at, updated_at)
+     VALUES (?, '独立对话', ?, 'main', '', ?, ?, ?)`
+  ).run(SCRATCH_PROJECT_ID, scratchDir, profile, now, now);
+}
+
 export function createDaemonRuntime(options: {
   paths: DaemonPaths;
   defaultRepoPath?: string;
@@ -211,6 +230,7 @@ export function createDaemonRuntime(options: {
     defaultRepoPath: options.defaultRepoPath,
     seedDemoData: options.seedDemoData,
   });
+  ensureScratchProject(db, options.paths.dataDir);
 
   const app = express();
   app.use(localAccessGuard);
@@ -378,8 +398,8 @@ export function createDaemonRuntime(options: {
   // Projects
   app.get('/api/projects', (_req, res) => {
     const rows = db
-      .prepare('SELECT * FROM projects ORDER BY created_at ASC')
-      .all() as Record<string, unknown>[];
+      .prepare('SELECT * FROM projects WHERE id != ? ORDER BY created_at ASC')
+      .all(SCRATCH_PROJECT_ID) as Record<string, unknown>[];
     res.json(rows.map(mapProjectRow));
   });
 
@@ -456,7 +476,12 @@ export function createDaemonRuntime(options: {
   });
 
   app.delete('/api/projects/:id', (req, res) => {
-    const countRow = db.prepare('SELECT COUNT(*) as c FROM projects').get() as { c: number };
+    if (req.params.id === SCRATCH_PROJECT_ID) {
+      return res.status(400).json({ error: '内置独立对话草稿区不可删除' });
+    }
+    const countRow = db
+      .prepare('SELECT COUNT(*) as c FROM projects WHERE id != ?')
+      .get(SCRATCH_PROJECT_ID) as { c: number };
     if (countRow.c <= 1) {
       return res.status(400).json({ error: '至少保留一个项目组，不能删除最后一个项目组' });
     }
@@ -1134,6 +1159,9 @@ export function createDaemonRuntime(options: {
   app.post('/api/sessions', (req, res) => {
     const parsed = CreateSessionSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
+    if (parsed.data.projectId === SCRATCH_PROJECT_ID) {
+      ensureScratchProject(db, options.paths.dataDir);
+    }
     const id = `sess-${randomUUID().slice(0, 8)}`;
     const now = Date.now();
     const pmoRole =
