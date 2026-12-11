@@ -152,7 +152,7 @@ export interface Idea {
   updatedAt: number;
 }
 
-export type DecisionStatus = 'pending' | 'approved' | 'rejected' | 'revised';
+export type DecisionStatus = 'pending' | 'approved' | 'rejected' | 'revised' | 'dismissed';
 
 export type DecisionRisk =
   | 'normal'

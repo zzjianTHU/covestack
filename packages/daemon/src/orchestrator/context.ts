@@ -51,6 +51,26 @@ export class ContextManager {
     };
   }
 
+  /**
+   * Unconditionally persist full text into SQLite tool_artifacts and return its reference ID.
+   */
+  archiveTextArtifact(
+    runId: string,
+    toolName: string,
+    rawOutput: string
+  ): { artifactId: string; lineCount: number; byteLength: number } {
+    const artifactId = `art-${randomUUID().slice(0, 10)}`;
+    const lineCount = rawOutput.split('\n').length;
+    const byteLength = Buffer.byteLength(rawOutput, 'utf8');
+    this.db
+      .prepare(
+        `INSERT INTO tool_artifacts (id, run_id, tool_name, raw_output, byte_length, line_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(artifactId, runId, toolName, rawOutput, byteLength, lineCount, Date.now());
+    return { artifactId, lineCount, byteLength };
+  }
+
   getArtifact(artifactId: string): {
     id: string;
     runId: string;

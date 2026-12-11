@@ -6,13 +6,23 @@ import http from 'node:http';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
+import { buildClaudeRunArgs } from '../src/adapters/claude.js';
 import { buildCodexExecArgs } from '../src/adapters/codex.js';
-import { createAgyStepParser } from '../src/adapters/gemini.js';
+import {
+  createAgyStepParser,
+  formatAgyAuthError,
+  isAgyAuthError,
+} from '../src/adapters/gemini.js';
 import { GenericCliAdapter } from '../src/adapters/generic.js';
 import { checkAllEngines } from '../src/adapters/registry.js';
 import { isAllowedHost, isAllowedOrigin } from '../src/api/local-access.js';
 import { createDaemonRuntime, type DaemonRuntime } from '../src/api/server.js';
-import type { DaemonPaths } from '../src/config.js';
+import {
+  buildEnrichedEnv,
+  invalidateDarwinProxyCache,
+  mergeLocalNoProxy,
+  type DaemonPaths,
+} from '../src/config.js';
 import { createDatabase, mapRoleRow } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { scanDestructiveDbChanges } from '../src/delivery/db-guard.js';
@@ -22,6 +32,8 @@ import {
   buildBlindAdvisorPrompt,
   buildCliInjectionPreview,
   detectGenieBlockerReport,
+  hasExplicitTaskCreationIntent,
+  isReadOnlyReviewIntent,
   parseRoleMentions,
   parseSkillMentions,
 } from '../src/orchestrator/pmo.js';
@@ -33,6 +45,7 @@ import {
   getWorktreeDiff,
   listGitWorktreePaths,
   mergeWorktreeToLocal,
+  resolveGitToplevelSync,
 } from '../src/workers/worktree.js';
 import { WorktreeWriteLock } from '../src/workers/write-lock.js';
 
@@ -2961,6 +2974,79 @@ fi
       onEvent: () => {},
     });
     expect(codexArgs).toContain('mcp_servers.coveworker.default_tools_approval_mode="approve"');
+
+    const claudeEngine = {
+      id: 'claude',
+      name: 'Claude Code CLI',
+      type: 'claude' as const,
+      binaryPath: 'claude',
+      defaultModel: 'opus',
+      defaultEffort: 'medium',
+      availableModels: ['opus'],
+      availableEfforts: ['medium'],
+      healthStatus: 'ok' as const,
+      healthMessage: '',
+      window3hLimitTokens: 800_000,
+      window7dLimitTokens: 8_000_000,
+    };
+
+    const claudeAcceptEditsArgs = buildClaudeRunArgs({
+      engine: claudeEngine,
+      prompt: 'run qa',
+      cwd: '/tmp/repo',
+      permission: 'worktree_write',
+      mcpConfigPath: '/tmp/proj.mcp.json',
+      onEvent: () => {},
+    });
+    expect(claudeAcceptEditsArgs).toContain('--mcp-config');
+    expect(claudeAcceptEditsArgs).toContain('/tmp/proj.mcp.json');
+    expect(claudeAcceptEditsArgs).toContain('--allowedTools');
+    expect(claudeAcceptEditsArgs).toContain('mcp__coveworker__*');
+    expect(claudeAcceptEditsArgs).toContain('--permission-mode');
+    expect(claudeAcceptEditsArgs).toContain('acceptEdits');
+    expect(claudeAcceptEditsArgs.indexOf('--allowedTools')).toBeLessThan(
+      claudeAcceptEditsArgs.indexOf('--permission-mode')
+    );
+
+    const claudeReadOnlyArgs = buildClaudeRunArgs({
+      engine: claudeEngine,
+      prompt: 'read board',
+      cwd: '/tmp/repo',
+      permission: 'read_only',
+      permissionPreset: 'read_only',
+      mcpConfigPath: '/tmp/proj.mcp.json',
+      onEvent: () => {},
+    });
+    expect(claudeReadOnlyArgs).toContain('--allowedTools');
+    expect(claudeReadOnlyArgs).toContain('mcp__coveworker__*');
+    expect(claudeReadOnlyArgs).toContain('--permission-mode');
+    expect(claudeReadOnlyArgs).toContain('plan');
+    expect(claudeReadOnlyArgs.indexOf('--allowedTools')).toBeLessThan(
+      claudeReadOnlyArgs.indexOf('--permission-mode')
+    );
+
+    const claudeSkipConfirmArgs = buildClaudeRunArgs({
+      engine: claudeEngine,
+      prompt: 'run qa',
+      cwd: '/tmp/repo',
+      permission: 'worktree_write',
+      permissionPreset: 'skip_confirm',
+      mcpConfigPath: '/tmp/proj.mcp.json',
+      onEvent: () => {},
+    });
+    expect(claudeSkipConfirmArgs).toContain('--dangerously-skip-permissions');
+    expect(claudeSkipConfirmArgs).not.toContain('--allowedTools');
+
+    const claudeNoMcpArgs = buildClaudeRunArgs({
+      engine: claudeEngine,
+      prompt: 'hello',
+      cwd: '/tmp/repo',
+      permission: 'worktree_write',
+      mcpConfigPath: null,
+      onEvent: () => {},
+    });
+    expect(claudeNoMcpArgs).not.toContain('--mcp-config');
+    expect(claudeNoMcpArgs).not.toContain('--allowedTools');
   });
 
   it('enforces two-tier skills (global base vs specialized) across Genies and supports policy updates', async () => {
@@ -3679,4 +3765,290 @@ fi
       }
     }
   );
+
+  it('merges local NO_PROXY hosts and formats actionable agy auth errors', () => {
+    expect(mergeLocalNoProxy(undefined)).toBe('localhost,127.0.0.1,::1,*.local');
+    expect(mergeLocalNoProxy('internal.corp,localhost')).toBe(
+      'internal.corp,localhost,127.0.0.1,::1,*.local'
+    );
+    expect(mergeLocalNoProxy('*')).toBe('*');
+
+    const envWithProxy = buildEnrichedEnv({ HTTPS_PROXY: 'http://127.0.0.1:7890' });
+    for (const host of ['localhost', '127.0.0.1', '::1', '*.local']) {
+      expect(envWithProxy.NO_PROXY).toContain(host);
+      expect(envWithProxy.no_proxy).toContain(host);
+    }
+
+    const envWithWildcard = buildEnrichedEnv({
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: '*',
+    });
+    expect(envWithWildcard.NO_PROXY).toBe('*');
+    expect(() => invalidateDarwinProxyCache()).not.toThrow();
+
+    expect(isAgyAuthError('authentication failed or timed out')).toBe(true);
+    expect(isAgyAuthError('keyringAuth: timed out after 10s')).toBe(true);
+    expect(isAgyAuthError('normal error')).toBe(false);
+
+    const formatted = formatAgyAuthError(
+      '/Applications/Gemini.app/Contents/Helpers/agy',
+      'authentication failed or timed out'
+    );
+    expect(formatted).toContain('/Applications/Gemini.app/Contents/Helpers/agy');
+    expect(formatted).toContain('4/0A...');
+    expect(formatted).toContain('authentication failed or timed out');
+  });
+
+  it('normalizes git toplevel, preserves >400-char handoffs & archives >12k, matches custom Genies, pre-creates async worktrees, routes task creation vs one-shot @mentions, and persists multi-turn direct-mention CLI threads', async () => {
+    // 1. resolveGitToplevelSync maps subdirectory to repo root
+    const repoDir = makeTempDir('cove-fixes-repo-');
+    await execFileAsync('git', ['init'], { cwd: repoDir });
+    await execFileAsync('git', ['config', 'user.email', 'test@cove.local'], { cwd: repoDir });
+    await execFileAsync('git', ['config', 'user.name', 'CoveTest'], { cwd: repoDir });
+    const subDir = path.join(repoDir, 'packages', 'daemon');
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(path.join(repoDir, 'README.md'), 'init\n', 'utf8');
+    await execFileAsync('git', ['add', '-A'], { cwd: repoDir });
+    await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+    expect(fs.realpathSync(resolveGitToplevelSync(subDir))).toBe(fs.realpathSync(repoDir));
+
+    // 2. Intent helpers
+    expect(hasExplicitTaskCreationIntent('召唤一个@神明 专门加一个任务，帮我审阅文档')).toBe(true);
+    expect(hasExplicitTaskCreationIntent('@神明 帮我看下这个报错')).toBe(false);
+    expect(isReadOnlyReviewIntent('@后端大师 审阅 docs/plan.md 有啥问题')).toBe(true);
+    expect(isReadOnlyReviewIntent('@后端大师 修改 src/index.ts 修复路径问题')).toBe(false);
+
+    const dataDir = makeTempDir('cove-fixes-data-');
+    const paths: DaemonPaths = {
+      port: 0,
+      dataDir,
+      dbPath: path.join(dataDir, 'test.db'),
+      worktreeRoot: path.join(dataDir, 'worktrees'),
+      snapshotRoot: path.join(dataDir, 'snapshots'),
+      mcpConfigRoot: path.join(dataDir, 'mcp'),
+      stallThresholdMs: 90_000,
+      heartbeatIntervalMs: 30_000,
+    };
+    const runtime = createDaemonRuntime({
+      paths,
+      defaultRepoPath: repoDir,
+      skipInitialHealthCheck: true,
+      seedDemoData: false,
+    });
+    runtime.db
+      .prepare(`UPDATE engines SET health_status = 'missing' WHERE id != 'mock'`)
+      .run();
+    runtime.db
+      .prepare(`UPDATE roles SET primary_engine_id = 'mock', primary_model = 'cove-sim-v1'`)
+      .run();
+
+    // Add a custom Genie matching user's real DB: slug="god", name="神明"
+    runtime.db
+      .prepare(
+        `INSERT INTO roles (
+          id, slug, name, title, avatar_key, accent_color, permission, description,
+          system_prompt, primary_engine_id, primary_model, primary_effort, fallback_chain,
+          skill_names, is_coordinator, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 99)`
+      )
+      .run(
+        'role-god',
+        'god',
+        '神明',
+        '架构审阅者',
+        'researcher',
+        '#38bdf8',
+        'full_write',
+        '深度审阅方案',
+        '你是神明。',
+        'mock',
+        'cove-sim-v1',
+        'medium',
+        '[]',
+        '[]'
+      );
+
+    await new Promise<void>((resolve) => runtime.server.listen(0, '127.0.0.1', resolve));
+    const { port } = runtime.server.address() as { port: number };
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // 3. /mcp exposes genie_list and returns custom Genie
+      const toolsListRes = await fetch(`${base}/mcp?projectId=proj-coveworker`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      expect(await toolsListRes.text()).toContain('genie_list');
+
+      const genieCallRes = await fetch(`${base}/mcp?projectId=proj-coveworker`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'genie_list', arguments: {} },
+        }),
+      });
+      const genieBody = await genieCallRes.text();
+      expect(genieBody).toContain('role-god');
+      expect(genieBody).toContain('神明');
+
+      // 4. Primary console & custom Genie matching via roleSlug="神明" + sync worktree pre-creation on wait=false
+      const primarySess = runtime.pmo.getPrimaryPmoSession('proj-coveworker')!;
+      expect(primarySess).toBeTruthy();
+
+      const worker = runtime.workerRegistry.getNode('local-main')!;
+      const execSpy = vi.spyOn(worker, 'execute');
+
+      const asyncSpawn = await runtime.pmo.spawnSubagent({
+        projectId: 'proj-coveworker',
+        parentSessionId: primarySess.id,
+        roleSlug: '神明',
+        prompt: '在独立工作树执行异步核对',
+        workspaceMode: 'isolated_worktree',
+        wait: false,
+      });
+      expect(asyncSpawn.roleId).toBe('role-god');
+      expect(asyncSpawn.roleName).toBe('神明');
+      expect(asyncSpawn.worktreeId).toBeTruthy();
+
+      // Wait briefly for background async subagent to finish & ensure only 1 worktree was created
+      await vi.waitFor(() => {
+        const sRow = runtime.db
+          .prepare('SELECT status FROM sessions WHERE id = ?')
+          .get(asyncSpawn.childSessionId) as { status: string };
+        expect(sRow.status).toBe('idle');
+      });
+      const wtCount = (
+        runtime.db
+          .prepare(`SELECT COUNT(*) AS c FROM worktrees WHERE project_id = 'proj-coveworker'`)
+          .get() as { c: number }
+      ).c;
+      expect(wtCount).toBe(1);
+
+      // 5. Primary PMO routes ALL @mentions to PMO first (Option A) and injects active primary subagent roster
+      execSpy.mockClear();
+      let callCount = 0;
+      const longSpecialistReply =
+        '第一条硬伤：MCP入口地址问题。'.repeat(20) +
+        '第二条硬伤：Patch基线问题。'.repeat(20) +
+        '第三条硬伤：pickWorker回退未隔离，需要严格限制远程节点路由！';
+      expect(longSpecialistReply.length).toBeGreaterThan(500);
+
+      execSpy.mockImplementation(async (spec, hooks) => {
+        callCount += 1;
+        const extId = spec.resumeSessionId || `cli-thread-${callCount}`;
+        hooks.onExternalSessionId(extId);
+        if (spec.roleId === 'role-god') {
+          return {
+            finalText: longSpecialistReply,
+            handoffSummary: longSpecialistReply.slice(0, 400),
+            inputTokens: 10,
+            outputTokens: 20,
+            externalSessionId: extId,
+            artifactIds: [],
+            steps: [],
+          };
+        }
+        return {
+          finalText: 'PMO已整合完整回执',
+          handoffSummary: 'PMO已整合完整回执',
+          inputTokens: 10,
+          outputTokens: 10,
+          externalSessionId: extId,
+          artifactIds: [],
+          steps: [],
+        };
+      });
+
+      // Option A in primary console: one-shot @神明 routes to PMO first with autonomous dispatch hint + roster
+      await runtime.pmo.handleChat(primarySess.id, {
+        content: '派出一个@神明 帮我挑战和审核一下v2-architecture-and-dev-plan.md 的开发方案',
+      });
+      expect(execSpy.mock.calls.length).toBe(1);
+      expect(execSpy.mock.calls[0][0].roleId).toBe('role-pmo');
+      expect(execSpy.mock.calls[0][0].prompt).toContain('slug=god');
+      expect(execSpy.mock.calls[0][0].prompt).toContain('无需新建支线 Goal');
+      expect(execSpy.mock.calls[0][0].systemPrompt).toContain(asyncSpawn.childSessionId);
+      expect(execSpy.mock.calls[0][0].systemPrompt).toContain('subagent_send');
+
+      // Explicit task creation intent also routes to PMO first with goal_upsert guidance
+      execSpy.mockClear();
+      await runtime.pmo.handleChat(primarySess.id, {
+        content: '召唤一个@神明 专门加一个支线任务，把刚才的问题修掉',
+      });
+      expect(execSpy.mock.calls.length).toBe(1);
+      expect(execSpy.mock.calls[0][0].roleId).toBe('role-pmo');
+      expect(execSpy.mock.calls[0][0].prompt).toContain('先调用 goal_upsert');
+
+      // 6. On a non-primary session, direct @神明 preserves >400-char handoffs, archives >12k, and persists dm- resumeSessionId
+      const directSessRes = await fetch(`${base}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: 'proj-coveworker',
+          title: '独立协作会话',
+          mode: 'pmo_chat',
+          roleId: 'role-pmo',
+        }),
+      });
+      const directSess = (await directSessRes.json()) as { id: string };
+
+      execSpy.mockClear();
+      callCount = 0;
+      await runtime.pmo.handleChat(directSess.id, {
+        content: '@神明 帮我审阅一下方案有没有第三条硬伤',
+      });
+
+      const godTurn1 = execSpy.mock.calls.find((c) => c[0].roleId === 'role-god')!;
+      const pmoSynthTurn1 = execSpy.mock.calls.find((c) => c[0].roleId === 'role-pmo')!;
+      expect(godTurn1).toBeTruthy();
+      expect(godTurn1[0].cwd).toBe(repoDir); // read-only review did NOT isolate away from main workspace
+      expect(godTurn1[0].resumeSessionId).toBeNull();
+      expect(pmoSynthTurn1[0].prompt).toContain('第三条硬伤：pickWorker回退未隔离');
+
+      // Turn 2: follow-up @神明 in the SAME session reuses the persisted dm- externalSessionId!
+      execSpy.mockClear();
+      await runtime.pmo.handleChat(directSess.id, {
+        content: '@神明 继续追问一下刚才说的第三条硬伤',
+      });
+      const godTurn2 = execSpy.mock.calls.find((c) => c[0].roleId === 'role-god')!;
+      expect(godTurn2[0].resumeSessionId).toBe('cli-thread-1');
+
+      // >12000-char handoff archives full text to tool_artifacts and supplies artifactId to PMO
+      execSpy.mockClear();
+      const hugeReply = 'A'.repeat(9000) + 'MIDDLE_DETAIL' + 'Z'.repeat(4000);
+      execSpy.mockImplementationOnce(async (spec, hooks) => {
+        hooks.onExternalSessionId('cli-huge-1');
+        return {
+          finalText: hugeReply,
+          handoffSummary: hugeReply.slice(0, 400),
+          inputTokens: 10,
+          outputTokens: 20,
+          externalSessionId: 'cli-huge-1',
+          artifactIds: [],
+          steps: [],
+        };
+      });
+      await runtime.pmo.handleChat(directSess.id, {
+        content: '@神明 再给我一份超长分析',
+      });
+      const pmoHugeSynth = execSpy.mock.calls.find((c) => c[0].roleId === 'role-pmo')!;
+      expect(pmoHugeSynth[0].prompt).toContain('已归档至 #art-');
+      expect(pmoHugeSynth[0].prompt).toContain('ZZZZZZ');
+
+      execSpy.mockRestore();
+    } finally {
+      await runtime.close();
+    }
+  });
 });

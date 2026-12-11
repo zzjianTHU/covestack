@@ -58,7 +58,7 @@ export function createDecisionRecord(
 }
 
 export interface ResolveDecisionInput {
-  status: 'approved' | 'rejected' | 'revised';
+  status: 'approved' | 'rejected' | 'revised' | 'dismissed';
   resolvedOptionId?: string;
   resolutionNote?: string;
 }
@@ -87,7 +87,7 @@ export function resolveDecisionRecord(
     decisionId
   );
 
-  if (prev.goalId) {
+  if (prev.goalId && input.status !== 'dismissed') {
     const nextGoalStatus =
       input.status === 'approved'
         ? 'done'

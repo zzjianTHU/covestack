@@ -9,6 +9,53 @@ import {
   type CliAdapter,
 } from './base.js';
 
+export function buildClaudeRunArgs(options: AdapterRunOptions): string[] {
+  const args: string[] = [
+    '-p',
+    options.prompt,
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+  ];
+
+  const model = options.model || options.engine.defaultModel;
+  if (model && model !== 'default') {
+    args.push('--model', model);
+  }
+
+  const effort = options.effort || options.engine.defaultEffort;
+  if (effort) {
+    args.push('--effort', effort);
+  }
+
+  if (options.systemPrompt) {
+    args.push('--append-system-prompt', options.systemPrompt);
+  }
+
+  if (options.resumeSessionId) {
+    args.push('--resume', options.resumeSessionId);
+  }
+
+  if (options.mcpConfigPath) {
+    args.push('--mcp-config', options.mcpConfigPath);
+    if (options.permissionPreset !== 'skip_confirm') {
+      // Place before --permission-mode so Commander's variadic --allowedTools terminates cleanly.
+      args.push('--allowedTools', 'mcp__coveworker__*');
+    }
+  }
+
+  if (options.permission === 'read_only' || options.permissionPreset === 'read_only') {
+    args.push('--permission-mode', 'plan');
+  } else if (options.permissionPreset === 'skip_confirm') {
+    args.push('--dangerously-skip-permissions');
+  } else {
+    args.push('--permission-mode', 'acceptEdits');
+  }
+
+  return args;
+}
+
 export class ClaudeAdapter implements CliAdapter {
   type = 'claude' as const;
 
@@ -67,44 +114,7 @@ export class ClaudeAdapter implements CliAdapter {
       throw new Error('Claude Code CLI 未安装或不在 PATH 中');
     }
 
-    const args: string[] = [
-      '-p',
-      options.prompt,
-      '--output-format',
-      'stream-json',
-      '--verbose',
-      '--include-partial-messages',
-    ];
-
-    const model = options.model || options.engine.defaultModel;
-    if (model && model !== 'default') {
-      args.push('--model', model);
-    }
-
-    const effort = options.effort || options.engine.defaultEffort;
-    if (effort) {
-      args.push('--effort', effort);
-    }
-
-    if (options.systemPrompt) {
-      args.push('--append-system-prompt', options.systemPrompt);
-    }
-
-    if (options.resumeSessionId) {
-      args.push('--resume', options.resumeSessionId);
-    }
-
-    if (options.mcpConfigPath) {
-      args.push('--mcp-config', options.mcpConfigPath);
-    }
-
-    if (options.permission === 'read_only' || options.permissionPreset === 'read_only') {
-      args.push('--permission-mode', 'plan');
-    } else if (options.permissionPreset === 'skip_confirm') {
-      args.push('--dangerously-skip-permissions');
-    } else {
-      args.push('--permission-mode', 'acceptEdits');
-    }
+    const args = buildClaudeRunArgs(options);
 
     let accumulated = '';
     let resultText = '';

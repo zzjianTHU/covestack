@@ -169,7 +169,7 @@ export const CreateDecisionSchema = z.object({
 });
 
 export const ResolveDecisionSchema = z.object({
-  status: z.enum(['approved', 'rejected', 'revised']),
+  status: z.enum(['approved', 'rejected', 'revised', 'dismissed']),
   resolvedOptionId: z.string().optional(),
   resolutionNote: z.string().optional(),
 });

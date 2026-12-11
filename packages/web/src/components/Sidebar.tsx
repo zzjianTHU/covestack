@@ -105,13 +105,15 @@ export const Sidebar: React.FC = () => {
       !s.archived &&
       !s.goalId &&
       s.pmoRole !== 'primary' &&
-      s.pmoRole !== 'archived_readonly'
+      s.pmoRole !== 'archived_readonly' &&
+      s.pmoRole !== 'task_genie'
   );
   const archivedNonPmoSessions = sessions.filter(
     (s) =>
       s.mode !== 'side_ask' &&
       s.archived &&
       s.pmoRole !== 'archived_readonly' &&
+      s.pmoRole !== 'task_genie' &&
       !(s.goalId && doneGoalIds.has(s.goalId))
   );
   const emptyDraftCount = standaloneActiveSessions.filter(

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowUp,
   CheckCircle2,
   ChevronDown,
@@ -35,6 +36,7 @@ import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
 import { MarkdownContent } from './MarkdownContent';
 import { MascotAvatar } from './MascotAvatar';
+import { DecisionPopover } from './DecisionModal';
 import { GlassSelect } from './ui/GlassSelect';
 
 interface SlashMenuItem {
@@ -94,6 +96,7 @@ export const ChatWorkspace: React.FC = () => {
     setRightPaneOpen,
     setRightPaneTab,
     clearSessionPlan,
+    activeDecisionModal,
     setActiveDecisionModal,
     selectSession,
     openPmoConsole,
@@ -145,7 +148,10 @@ export const ChatWorkspace: React.FC = () => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const isComposingRef = useRef(false);
   const compositionEndAtRef = useRef(0);
 
@@ -255,9 +261,46 @@ export const ChatWorkspace: React.FC = () => {
     return () => clearInterval(timer);
   }, [streaming?.runId, streaming?.startedAt, Boolean(streaming)]);
 
+  const scrollToBottom = (smooth = false) => {
+    stickToBottomRef.current = true;
+    setShowJumpToBottom(false);
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+
+  const handleMessageScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNearBottom = distanceToBottom <= 80;
+    stickToBottomRef.current = isNearBottom;
+    setShowJumpToBottom((prev) => (prev === !isNearBottom ? prev : !isNearBottom));
+  };
+
   useEffect(() => {
+    stickToBottomRef.current = true;
+    setShowJumpToBottom(false);
     if (!isCenteredHero) {
-      scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    }
+  }, [activeSessionId, isCenteredHero]);
+
+  useEffect(() => {
+    if (!isCenteredHero && stickToBottomRef.current) {
+      const el = scrollContainerRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      } else {
+        scrollEndRef.current?.scrollIntoView({ behavior: 'auto' });
+      }
     }
   }, [messages.length, streaming?.text, streaming?.steps.length, isCenteredHero]);
 
@@ -370,6 +413,8 @@ export const ChatWorkspace: React.FC = () => {
     setAttachments([]);
     setMentionQuery(null);
     setSkillQuery(null);
+    stickToBottomRef.current = true;
+    setShowJumpToBottom(false);
 
     if (!draftTask && activeSessionId && /^\/compact$/i.test(content)) {
       try {
@@ -847,21 +892,32 @@ export const ChatWorkspace: React.FC = () => {
           );
         })()}
 
-      {/* Above-Composer Pending Decision Quick Pill */}
-      {pendingDecisions.length > 0 && (
-        <div className="relative z-10 mb-2 flex justify-center">
-          <button
-            type="button"
-            onClick={() => setActiveDecisionModal(pendingDecisions[0])}
-            className="cw-floating-pill inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11.5px] font-medium text-amber-400 transition hover:brightness-110"
-          >
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span className="max-w-[260px] truncate">待拍板：{pendingDecisions[0].title}</span>
-            <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10.5px]">
-              立即拍板
-            </span>
-          </button>
+      {/* Above-Composer Pending Decision Popover or Quick Pill */}
+      {activeDecisionModal ? (
+        <div className="relative z-20 mb-2.5">
+          <DecisionPopover />
         </div>
+      ) : (
+        pendingDecisions.length > 0 && (
+          <div className="relative z-10 mb-2 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setActiveDecisionModal(pendingDecisions[0])}
+              className="cw-floating-pill inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11.5px] font-medium text-amber-400 transition hover:brightness-110"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="max-w-[260px] truncate">待拍板：{pendingDecisions[0].title}</span>
+              {pendingDecisions.length > 1 && (
+                <span className="text-[10.5px] text-[var(--cw-text-muted)]">
+                  共 {pendingDecisions.length} 项
+                </span>
+              )}
+              <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10.5px]">
+                展开拍板
+              </span>
+            </button>
+          </div>
+        )
       )}
 
       {/* Above-Composer Lightweight Worktree / Stale Pill (Zero Top Banners) */}
@@ -1566,8 +1622,13 @@ export const ChatWorkspace: React.FC = () => {
       ) : (
         <>
           {/* Message Stream */}
-          <div className="flex-1 overflow-y-auto px-6 py-4">
-            <div className="mx-auto max-w-3xl space-y-5">
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={scrollContainerRef}
+              onScroll={handleMessageScroll}
+              className="flex-1 overflow-y-auto px-6 py-4"
+            >
+              <div className="mx-auto max-w-3xl space-y-5">
               {messages.map((msg) => {
                 // Pending question cards are pinned to the bottom (see below) so they never get buried above later replies
                 if (isPendingQuestionCard(msg)) return null;
@@ -1736,7 +1797,11 @@ export const ChatWorkspace: React.FC = () => {
                       return (
                         <button
                           type="button"
-                          onClick={() => setActiveDecisionModal(linkedDec)}
+                          onClick={() =>
+                            setActiveDecisionModal(
+                              activeDecisionModal?.id === linkedDec.id ? null : linkedDec
+                            )
+                          }
                           className={`mt-2 flex w-full max-w-md items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left text-xs transition ${
                             isPending
                               ? 'bg-amber-500/12 text-amber-400 hover:bg-amber-500/18'
@@ -1753,8 +1818,10 @@ export const ChatWorkspace: React.FC = () => {
                               : linkedDec.status === 'approved'
                                 ? '已批准'
                                 : linkedDec.status === 'revised'
-                                  ? '已退回'
-                                  : '已驳回'}
+                                  ? '已回复'
+                                  : linkedDec.status === 'dismissed'
+                                    ? '已忽略'
+                                    : '已驳回'}
                           </span>
                         </button>
                       );
@@ -2000,6 +2067,19 @@ export const ChatWorkspace: React.FC = () => {
               {messages.filter(isPendingQuestionCard).map((msg) => renderSystemChip(msg))}
               <div ref={scrollEndRef} />
             </div>
+            </div>
+            {showJumpToBottom && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => scrollToBottom(true)}
+                  className="cw-pill pointer-events-auto inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--cw-text)] shadow-lg transition hover:brightness-110"
+                >
+                  <ArrowDown className="h-3.5 w-3.5 text-sky-400" />
+                  <span>{streaming ? '正在生成 · 回到底部' : '回到底部'}</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Bottom Floating Composer */}

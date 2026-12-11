@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +15,38 @@ async function runGit(cwd: string, args: string[]): Promise<{ stdout: string; st
     env: buildEnrichedEnv(),
     maxBuffer: 10 * 1024 * 1024,
   });
+}
+
+export function resolveGitToplevelSync(dir: string): string {
+  if (!dir || !fs.existsSync(dir)) return dir;
+  try {
+    const out = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: dir,
+      env: buildEnrichedEnv(),
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    return out.trim() || dir;
+  } catch {
+    return dir;
+  }
+}
+
+export async function getDirtyWorkspaceSummary(
+  repoPath: string,
+  maxEntries = 15
+): Promise<string[]> {
+  if (!repoPath || !fs.existsSync(repoPath)) return [];
+  try {
+    const { stdout } = await runGit(repoPath, ['status', '--short']);
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.trimEnd())
+      .filter(Boolean)
+      .slice(0, maxEntries);
+  } catch {
+    return [];
+  }
 }
 
 export async function isGitRepo(repoPath: string): Promise<boolean> {

@@ -3,7 +3,41 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-let cachedDarwinProxyEnv: Record<string, string> | null = null;
+const DARWIN_PROXY_CACHE_TTL_MS = 15_000;
+let cachedDarwinProxyEnv: { env: Record<string, string>; expiresAt: number } | null = null;
+
+/** Clear the cached macOS system proxy settings so the next call re-probes scutil. */
+export function invalidateDarwinProxyCache(): void {
+  cachedDarwinProxyEnv = null;
+}
+
+const LOCAL_NO_PROXY_HOSTS = ['localhost', '127.0.0.1', '::1', '*.local'];
+
+/** Ensure local loopback hosts are bypassed whenever a proxy is active. */
+export function mergeLocalNoProxy(existing?: string): string {
+  if (existing?.trim() === '*') {
+    return '*';
+  }
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const addHost = (host: string) => {
+    const trimmed = host.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(trimmed);
+  };
+  if (existing) {
+    for (const part of existing.split(',')) {
+      addHost(part);
+    }
+  }
+  for (const localHost of LOCAL_NO_PROXY_HOSTS) {
+    addHost(localHost);
+  }
+  return merged.join(',');
+}
 
 function isProxyTlsHealthy(proxyUrl: string): boolean {
   try {
@@ -19,14 +53,16 @@ function isProxyTlsHealthy(proxyUrl: string): boolean {
 }
 
 function detectDarwinProxyEnv(): Record<string, string> {
-  if (cachedDarwinProxyEnv !== null) return cachedDarwinProxyEnv;
+  const now = Date.now();
+  if (cachedDarwinProxyEnv !== null && now < cachedDarwinProxyEnv.expiresAt) {
+    return cachedDarwinProxyEnv.env;
+  }
   if (
     process.platform !== 'darwin' ||
     process.env.COVE_DISABLE_SYSTEM_PROXY === '1' ||
     process.env.VITEST
   ) {
-    cachedDarwinProxyEnv = {};
-    return cachedDarwinProxyEnv;
+    return {};
   }
 
   const out: Record<string, string> = {};
@@ -72,8 +108,8 @@ function detectDarwinProxyEnv(): Record<string, string> {
   } catch {
     // ignore scutil lookup failure
   }
-  cachedDarwinProxyEnv = out;
-  return cachedDarwinProxyEnv;
+  cachedDarwinProxyEnv = { env: out, expiresAt: Date.now() + DARWIN_PROXY_CACHE_TTL_MS };
+  return out;
 }
 
 export interface DaemonPaths {
@@ -157,10 +193,26 @@ export function buildEnrichedEnv(extra?: Record<string, string>): NodeJS.Process
     delete baseEnv.all_proxy;
   }
 
-  return {
+  const merged: NodeJS.ProcessEnv = {
     ...baseEnv,
     ...proxyDefaults,
     ...extra,
     PATH: cleanPath.join(path.delimiter),
   };
+
+  const hasProxy = Boolean(
+    merged.HTTPS_PROXY ||
+      merged.https_proxy ||
+      merged.HTTP_PROXY ||
+      merged.http_proxy ||
+      merged.ALL_PROXY ||
+      merged.all_proxy
+  );
+  if (hasProxy && merged.NO_PROXY?.trim() !== '*' && merged.no_proxy?.trim() !== '*') {
+    const safeNoProxy = mergeLocalNoProxy(merged.NO_PROXY || merged.no_proxy);
+    merged.NO_PROXY = safeNoProxy;
+    merged.no_proxy = safeNoProxy;
+  }
+
+  return merged;
 }

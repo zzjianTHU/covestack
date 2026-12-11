@@ -216,7 +216,7 @@ export const api = {
   resolveDecision: (
     decisionId: string,
     body: {
-      status: 'approved' | 'rejected' | 'revised';
+      status: 'approved' | 'rejected' | 'revised' | 'dismissed';
       resolvedOptionId?: string;
       resolutionNote?: string;
     }

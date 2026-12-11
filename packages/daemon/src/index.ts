@@ -1,14 +1,19 @@
 import { buildEnrichedEnv, ensureDaemonDirectories, getDaemonPaths } from './config.js';
 import { createDaemonRuntime } from './api/server.js';
 import { spawnDetachedDaemonRestart } from './updater/auto-updater.js';
+import { resolveGitToplevelSync } from './workers/worktree.js';
 
 async function main() {
   const paths = getDaemonPaths();
   ensureDaemonDirectories(paths);
 
+  const defaultRepoPath = process.env.COVE_DEFAULT_REPO
+    ? resolveGitToplevelSync(process.env.COVE_DEFAULT_REPO)
+    : resolveGitToplevelSync(process.cwd());
+
   const runtime = createDaemonRuntime({
     paths,
-    defaultRepoPath: process.env.COVE_DEFAULT_REPO || process.cwd(),
+    defaultRepoPath,
   });
 
   const isDevEntry = Boolean(process.argv[1]?.endsWith('.ts'));

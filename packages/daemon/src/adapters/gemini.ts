@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PlanItem, SubagentTraceInfo } from '@coveworker/shared';
+import { invalidateDarwinProxyCache } from '../config.js';
 import {
   detectRateLimitMessage,
   resolveBinary,
@@ -18,6 +19,26 @@ const AGY_FALLBACK_BINARIES = [
 
 const AGY_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const AGY_MODEL_EFFORT_SUFFIX_RE = /^(.*)-(low|medium|high|xhigh|max)$/i;
+const AGY_AUTH_ERROR_RE =
+  /(authentication failed or timed out|not logged into antigravity|token refresh failed|keyringAuth:\s*timed out|oauth.*timed out)/i;
+
+/** Detect whether an agy CLI failure output indicates OAuth token refresh or login failure. */
+export function isAgyAuthError(text: string): boolean {
+  return AGY_AUTH_ERROR_RE.test(text);
+}
+
+/** Build an actionable error explaining why headless agy triggered the 4/0A... OAuth page. */
+export function formatAgyAuthError(bin: string, rawError: string): string {
+  const snippet = rawError.trim().slice(0, 200);
+  const lines = [
+    'Antigravity CLI (agy) 后台静默刷新 OAuth Token 失败或超时（>10s），从而触发了无法回填 4/0A... 授权码的浏览器弹窗。',
+    `已自动重置代理缓存；请确认代理/VPN 可正常连通 oauth2.googleapis.com（且 localhost,127.0.0.1 直连），然后在系统终端手动运行一次 ${bin} 完成 token 刷新或登录后再重试。`,
+  ];
+  if (snippet) {
+    lines.push(`原始错误: ${snippet}`);
+  }
+  return lines.join('\n');
+}
 
 function isAgyBinary(bin: string): boolean {
   return path.basename(bin).toLowerCase() === 'agy';
@@ -657,6 +678,17 @@ export class GeminiAdapter implements CliAdapter {
     }
 
     if ((attempt.code !== 0 || attempt.resultError) && !attempt.accumulated) {
+      const finalCombinedErr = `${attempt.resultError}\n${attempt.stderrLines.join('\n')}`;
+      if (useAgy && isAgyAuthError(finalCombinedErr)) {
+        invalidateDarwinProxyCache();
+        options.onEvent({
+          type: 'trace_step',
+          kind: 'warning',
+          label: 'Antigravity (agy) 认证刷新失败或超时',
+          detail: '已清理代理缓存；请在终端运行一次 agy 刷新登录态',
+        });
+        throw new Error(formatAgyAuthError(bin, attempt.resultError || attempt.stderrLines.join('\n')));
+      }
       throw new Error(
         attempt.resultError || attempt.stderrLines.join('\n') || `Antigravity CLI exited with code ${attempt.code}`
       );

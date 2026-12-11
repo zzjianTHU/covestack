@@ -469,8 +469,44 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
   );
 
   server.tool(
+    'genie_list',
+    '列出当前可用 Genie（角色/工牌）清单，含 slug、名称、权限、绑定引擎、模型与技能（只读，含用户自定义 Genie）',
+    {},
+    async () => {
+      const roles = await api<
+        Array<{
+          id: string;
+          slug: string;
+          name: string;
+          title: string;
+          description: string;
+          permission: string;
+          primaryEngineId: string;
+          primaryModel: string;
+          skillNames: string[];
+          isCoordinator: boolean;
+        }>
+      >('/api/roles');
+      return okJson({
+        roles: roles.map((r) => ({
+          id: r.id,
+          slug: r.slug,
+          name: r.name,
+          title: r.title,
+          description: r.description,
+          permission: r.permission,
+          primaryEngineId: r.primaryEngineId,
+          primaryModel: r.primaryModel,
+          skillNames: r.skillNames,
+          isCoordinator: r.isCoordinator,
+        })),
+      });
+    }
+  );
+
+  server.tool(
     'subagent_spawn',
-    '派遣或临时派生一个 Subagent。必须优先匹配 9 个已有预设工牌 roleSlug（pmo/idea-king/frontend/backend/reviewer/tester/copywriter/researcher/fact-checker，如代码或方案调研必优先选 researcher）；仅当预设均不满足时才传具体的专才 label（禁止留空或使用泛泛的「临时专家」）',
+    '派遣或临时派生一个 Subagent。优先使用现有工牌 roleSlug 或名称（可先调用 genie_list 查看含用户自定义 Genie 在内的完整清单，如调研优先选 researcher）；仅当现有 Genie 均不满足时才传具体的专才 label（禁止留空或使用泛泛的「临时专家」）',
     {
       projectId: z.string().optional(),
       parentSessionId: z.string().optional().describe('父会话 ID；默认当前会话'),
@@ -479,7 +515,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
         .string()
         .optional()
         .describe(
-          '优先填写已有工牌 slug：pmo(项目经理) | idea-king(点子王) | frontend(前端设计师) | backend(后端大师) | reviewer(审查官) | tester(测试工程师) | copywriter(文案高手) | researcher(调研员) | fact-checker(核查员)'
+          '填写已有 Genie 的 slug 或名称（如 pmo / idea-king / frontend / backend / reviewer / tester / copywriter / researcher / fact-checker 或自定义 Genie，可先调 genie_list 查看）'
         ),
       label: z
         .string()
@@ -548,6 +584,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     {
       projectId: z.string().optional(),
       roleSlug: z.string(),
+      label: z.string().optional().describe('可选：当 roleSlug 非已有工牌时，作为临时专才名称透传'),
       goalId: z.string().optional(),
       content: z.string(),
       modelOverride: z.string().optional(),
@@ -555,7 +592,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
       useWorktree: z.boolean().optional(),
       sessionId: z.string().optional(),
     },
-    async ({ projectId, roleSlug, goalId, content, modelOverride, effortOverride, useWorktree, sessionId }) => {
+    async ({ projectId, roleSlug, label, goalId, content, modelOverride, effortOverride, useWorktree, sessionId }) => {
       const pid = await resolveProjectId(projectId);
       const parentId = sessionId || context.defaultSessionId;
       if (parentId) {
@@ -566,6 +603,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
             parentSessionId: parentId,
             goalId: goalId ?? context.defaultGoalId ?? null,
             roleSlug,
+            ...(label ? { label } : {}),
             prompt: content,
             model: modelOverride,
             effort: effortOverride,
@@ -577,9 +615,15 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
         return okJson(data);
       }
 
-      const roles = await api<Array<{ id: string; slug: string }>>('/api/roles');
-      const role = roles.find((r) => r.slug === roleSlug);
-      if (!role) throw new Error(`Unknown role slug: ${roleSlug}`);
+      const roles = await api<Array<{ id: string; slug: string; name: string }>>('/api/roles');
+      const needle = roleSlug.trim().toLowerCase();
+      const role = roles.find(
+        (r) => r.slug.toLowerCase() === needle || r.name.toLowerCase() === needle
+      );
+      if (!role) {
+        const available = roles.map((r) => `${r.slug}(${r.name})`).join(' / ');
+        throw new Error(`Unknown role slug or name: ${roleSlug}. Available roles: ${available}`);
+      }
       const sessions = await api<Array<{ id: string; mode: string; goalId?: string | null }>>(
         `/api/sessions?projectId=${encodeURIComponent(pid)}`
       );

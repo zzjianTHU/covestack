@@ -1132,9 +1132,27 @@ export const useCoveStore = create<CoveState>((set, get) => ({
             case 'decision:created': {
               const dec = event.payload.decision;
               if (dec.projectId === get().activeProjectId) {
+                const inChat = get().activeNav === 'chat';
                 set((s) => ({
                   decisions: [dec, ...s.decisions.filter((x) => x.id !== dec.id)],
-                  activeDecisionModal: dec,
+                  ...(inChat ? { activeDecisionModal: dec } : {}),
+                }));
+                if (!inChat) {
+                  get().showToast(`新待拍板：${dec.title}`);
+                }
+                void get().refreshBoard();
+              }
+              break;
+            }
+            case 'decision:resolved': {
+              const dec = event.payload.decision;
+              if (dec.projectId === get().activeProjectId) {
+                set((s) => ({
+                  decisions: [dec, ...s.decisions.filter((x) => x.id !== dec.id)],
+                  activeDecisionModal:
+                    s.activeDecisionModal?.id === dec.id && dec.status !== 'pending'
+                      ? null
+                      : s.activeDecisionModal,
                 }));
                 void get().refreshBoard();
               }
@@ -1142,7 +1160,6 @@ export const useCoveStore = create<CoveState>((set, get) => ({
             }
             case 'board:updated':
             case 'idea:updated':
-            case 'decision:resolved':
               if (
                 !('projectId' in event.payload) ||
                 event.payload.projectId === get().activeProjectId

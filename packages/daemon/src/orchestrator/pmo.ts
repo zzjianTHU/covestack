@@ -50,7 +50,12 @@ import {
 } from '../db/database.js';
 import { resolveEffectiveSkillsForRole, scanSkills } from '../skills/scanner.js';
 import type { WorkerRegistry } from '../workers/registry.js';
-import { createWorktree, hasHeadCommit, isGitRepo } from '../workers/worktree.js';
+import {
+  createWorktree,
+  getDirtyWorkspaceSummary,
+  hasHeadCommit,
+  isGitRepo,
+} from '../workers/worktree.js';
 import { WorktreeWriteLock } from '../workers/write-lock.js';
 import type { ContextManager } from './context.js';
 import { createDecisionRecord } from './decisions.js';
@@ -136,6 +141,24 @@ export function parseSkillMentions(content: string, skills: SkillDescriptor[]): 
     }
   }
   return found;
+}
+
+export function hasExplicitTaskCreationIntent(content: string): boolean {
+  return /(?:专门|单独|新|另)?(?:加|建|开|立|创建|新增)(?:一个|个|条)?(?:支线|子?任务|任务舱|分支|项)|立个?项|开个?支线|create\s+a?\s*(?:new\s+)?(?:goal|task|side[\s-]?track)/i.test(
+    content
+  );
+}
+
+export function isReadOnlyReviewIntent(content: string): boolean {
+  const hasReviewVerb =
+    /(?:审阅|审查|拷问|评估|分析|看下|看看|解释|总结|调研|核查|review|audit|inspect)/i.test(
+      content
+    );
+  const hasWriteVerb =
+    /(?:修改|改代码|重构|实现|修复|新增功能|写代码|编写|edit|implement|fix|refactor)/i.test(
+      content
+    );
+  return hasReviewVerb && !hasWriteVerb;
 }
 
 export function buildEffectiveSystemPrompt(params: {
@@ -706,9 +729,10 @@ export class PmoOrchestrator {
       }
 
       if (worktreeId) {
+        const targetSessId = params.externalSessionTargetId || params.session.id;
         this.db
           .prepare('UPDATE sessions SET worktree_id = ?, updated_at = ? WHERE id = ?')
-          .run(worktreeId, Date.now(), params.session.id);
+          .run(worktreeId, Date.now(), targetSessId);
         if (params.goalId && !forceNewWorktree) {
           this.db
             .prepare('UPDATE sessions SET worktree_id = ? WHERE goal_id = ? AND worktree_id IS NULL')
@@ -910,6 +934,47 @@ export class PmoOrchestrator {
         });
         subagentRosterNote = `[当前任务活跃 Subagents 花名册（可直接用 subagent_send(childSessionId, ...) 追问或接管）]\n${lines.join('\n')}`;
       }
+    } else if (params.session.pmoRole === 'primary') {
+      const activePrimarySubs = this.db
+        .prepare(
+          `SELECT id, title, role_id, status, worktree_id FROM sessions
+           WHERE parent_session_id = ? AND goal_id IS NULL AND pmo_role = 'task_genie' AND archived = 0
+           ORDER BY updated_at DESC LIMIT 8`
+        )
+        .all(params.session.id) as Array<{
+        id: string;
+        title: string;
+        role_id: string;
+        status: string;
+        worktree_id: string | null;
+      }>;
+      if (activePrimarySubs.length > 0) {
+        const lines = activePrimarySubs.map((sub) => {
+          const lastMsg = this.db
+            .prepare(
+              `SELECT content FROM messages WHERE session_id = ? AND sender_type = 'role' ORDER BY created_at DESC LIMIT 1`
+            )
+            .get(sub.id) as { content: string } | undefined;
+          const summary = lastMsg?.content
+            ? `｜最近汇报: ${lastMsg.content.replace(/\s+/g, ' ').trim().slice(0, 90)}`
+            : '';
+          return `- ${sub.title} (childSessionId=${sub.id}, roleId=${sub.role_id}, status=${sub.status}${sub.worktree_id ? `, worktree=${sub.worktree_id}` : ''})${summary}`;
+        });
+        subagentRosterNote = `[当前主会话活跃 Subagents 花名册（追问同一专才时优先用 subagent_send(childSessionId, ...) 复用原生上下文，无需重新 spawn）]\n${lines.join('\n')}`;
+      }
+    }
+
+    let dirtyWorkspaceNote = '';
+    if (cwd !== params.project.repoPath) {
+      const dirtyEntries = await getDirtyWorkspaceSummary(params.project.repoPath, 15);
+      if (dirtyEntries.length > 0) {
+        dirtyWorkspaceNote = [
+          `[主工作区未提交/未跟踪文件提示]`,
+          `当前执行目录为基于已提交 HEAD 检出的隔离 Worktree（${cwd}），不包含主工作区（${params.project.repoPath}）中以下未提交/未跟踪文件：`,
+          ...dirtyEntries.map((line) => `- ${line}`),
+          '若任务明确要求读取或审阅上述未提交文件，请注意当前隔离工作树内不存在它们，需上报或改用主工作区路径只读核对。',
+        ].join('\n');
+      }
     }
 
     const controlContextLine = `[CoveWorker 调度上下文] projectId=${params.project.id}, sessionId=${params.session.id}${params.goalId ? `, goalId=${params.goalId}` : ''}, spawnDepth=${params.session.spawnDepth ?? 0}`;
@@ -918,6 +983,7 @@ export class PmoOrchestrator {
       leadProgressNote,
       ...capsuleParts,
       subagentRosterNote,
+      dirtyWorkspaceNote,
       params.extraContextNote || '',
     ]
       .filter(Boolean)
@@ -938,10 +1004,10 @@ export class PmoOrchestrator {
       const lastCompletedRun = this.db
         .prepare(
           `SELECT engine_id FROM task_runs
-           WHERE session_id = ? AND status = 'completed'
+           WHERE (session_id = ? OR (session_id = ? AND role_id = ?)) AND status = 'completed'
            ORDER BY started_at DESC LIMIT 1`
         )
-        .get(targetSessId) as { engine_id: string } | undefined;
+        .get(targetSessId, params.session.id, params.role.id) as { engine_id: string } | undefined;
       if (lastCompletedRun && lastCompletedRun.engine_id !== resolution.engine.id) {
         effectiveResumeSessionId = null;
       }
@@ -2454,6 +2520,11 @@ export class PmoOrchestrator {
           `UPDATE sessions SET pmo_role = 'archived_readonly', archived = 1, updated_at = ? WHERE id = ?`
         )
         .run(now, previous.id);
+      this.db
+        .prepare(
+          `UPDATE sessions SET archived = 1, updated_at = ? WHERE parent_session_id = ? AND goal_id IS NULL AND pmo_role = 'task_genie' AND id LIKE 'dm-%'`
+        )
+        .run(now, previous.id);
       this.broadcast?.({
         type: 'session:updated',
         payload: { session: this.getSessionOrThrow(previous.id) },
@@ -2594,6 +2665,43 @@ export class PmoOrchestrator {
     return created;
   }
 
+  private ensureDirectMentionThread(parentSession: Session, role: Role): Session {
+    const existing = this.db
+      .prepare(
+        `SELECT * FROM sessions
+         WHERE project_id = ? AND parent_session_id = ? AND goal_id IS NULL AND role_id = ? AND pmo_role = 'task_genie' AND id LIKE 'dm-%' AND archived = 0
+         LIMIT 1`
+      )
+      .get(parentSession.projectId, parentSession.id, role.id) as Record<string, unknown> | undefined;
+    if (existing) return mapSessionRow(existing);
+
+    const id = `dm-${randomUUID().slice(0, 8)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO sessions (id, project_id, title, mode, pmo_role, role_id, goal_id, worktree_id, parent_session_id, spawn_depth, status, archived, created_at, updated_at)
+         VALUES (?, ?, ?, 'pmo_chat', 'task_genie', ?, NULL, NULL, ?, 1, 'idle', 0, ?, ?)`
+      )
+      .run(
+        id,
+        parentSession.projectId,
+        `${parentSession.title} · ${role.name}`,
+        role.id,
+        parentSession.id,
+        now,
+        now
+      );
+
+    return this.getSessionOrThrow(id);
+  }
+
+  private formatHandoffForCoordinator(runId: string, label: string, finalText: string): string {
+    const clean = finalText.trim();
+    if (clean.length <= 12000) return clean;
+    const { artifactId } = this.contextManager.archiveTextArtifact(runId, label, clean);
+    return `${clean.slice(0, 8000).trimEnd()}\n\n…（中间省略，完整回执共 ${clean.length} 字已归档至 #${artifactId}，如需细节请调用 artifact_read）…\n\n${clean.slice(-2000).trimStart()}`;
+  }
+
   private resolveSessionRole(session: Session, roles: Role[], explicitRoleId?: string): Role {
     if (session.pmoRole === 'task_genie') {
       const exact = roles.find((r) => r.id === session.roleId);
@@ -2667,18 +2775,30 @@ export class PmoOrchestrator {
 
     const project = this.getProjectOrThrow(input.projectId || parent.projectId);
     const roles = this.listRoles();
+    const roleHints = roles.map((r) => `${r.slug}(${r.name})`).join(' / ');
     if (!input.roleId && !input.roleSlug && !input.label?.trim()) {
       throw new Error(
-        '请指定预设角色 roleSlug（如 researcher/frontend/backend/reviewer/tester/idea-king/copywriter/fact-checker/pmo），或仅在预设均不满足时填写具体的专才 label。'
+        `请指定已有 Genie 的 roleSlug 或名称（${roleHints}，可先调 genie_list 查看），或仅在均不满足时填写具体的专才 label。`
       );
     }
+    const rawSlug = input.roleSlug?.trim().toLowerCase();
+    const rawLabel = input.label?.trim().toLowerCase();
     const matchedPreset =
       (input.roleId ? roles.find((r) => r.id === input.roleId) : undefined) ||
-      (input.roleSlug ? roles.find((r) => r.slug === input.roleSlug) : undefined) ||
-      (input.label ? roles.find((r) => r.name === input.label || r.slug === input.label) : undefined);
+      (rawSlug
+        ? roles.find(
+            (r) => r.slug.toLowerCase() === rawSlug || r.name.toLowerCase() === rawSlug
+          )
+        : undefined) ||
+      (rawLabel
+        ? roles.find(
+            (r) => r.name.toLowerCase() === rawLabel || r.slug.toLowerCase() === rawLabel
+          )
+        : undefined);
 
     const baseRole = matchedPreset || roles.find((r) => r.isCoordinator) || roles[0];
-    const cleanLabel = input.label?.trim() || (matchedPreset ? matchedPreset.name : '');
+    const cleanLabel =
+      input.label?.trim() || (matchedPreset ? matchedPreset.name : input.roleSlug?.trim() || '');
     const bannedGenericLabels = new Set([
       '临时专家',
       '临时',
@@ -2690,7 +2810,7 @@ export class PmoOrchestrator {
     ]);
     if (!matchedPreset && (!cleanLabel || bannedGenericLabels.has(cleanLabel.toLowerCase()))) {
       throw new Error(
-        `请不要使用泛泛的「${cleanLabel || '空名称'}」作为临时工牌：调研类优先用 roleSlug: "researcher"，如确需临时派生请提供具体专才名称（如「远程组网架构顾问」）。`
+        `请不要使用泛泛的「${cleanLabel || '空名称'}」作为临时工牌：已有角色请传 roleSlug（${roleHints}），调研类优先用 researcher；如确需临时派生请提供具体专才名称（如「远程组网架构顾问」）。`
       );
     }
     const customSlug =
@@ -2725,6 +2845,7 @@ export class PmoOrchestrator {
     const contextMode: ContextIsolationMode = input.contextMode ?? 'facts_only';
 
     let inheritedWorktreeId: string | null = null;
+    let preCreatedIsolatedWorktree = false;
     if (workspaceMode === 'shared_worktree' && effectiveGoalId) {
       const gRow = this.db
         .prepare('SELECT worktree_id, title FROM goals WHERE id = ?')
@@ -2732,6 +2853,24 @@ export class PmoOrchestrator {
       inheritedWorktreeId = gRow?.worktree_id ?? parent.worktreeId ?? null;
     } else if (workspaceMode === 'inherit') {
       inheritedWorktreeId = parent.worktreeId ?? null;
+    } else if (
+      workspaceMode === 'isolated_worktree' &&
+      resolvedRole.permission !== 'read_only' &&
+      (await isGitRepo(project.repoPath)) &&
+      (await hasHeadCommit(project.repoPath))
+    ) {
+      const wt = await this.writeLock.withLock(`git-wt:${project.id}`, () =>
+        createWorktree({
+          db: this.db,
+          worktreeRoot: this.paths.worktreeRoot,
+          projectId: project.id,
+          repoPath: project.repoPath,
+          goalId: effectiveGoalId,
+          baseBranch: project.defaultBranch,
+        })
+      );
+      inheritedWorktreeId = wt.id;
+      preCreatedIsolatedWorktree = true;
     }
 
     const goalTitleRow = effectiveGoalId
@@ -2817,7 +2956,8 @@ export class PmoOrchestrator {
           effortOverride: input.effort,
           permissionPreset: resolvedRole.permission === 'read_only' ? 'read_only' : 'auto',
           useWorktree: workspaceMode !== 'inherit' && resolvedRole.permission !== 'read_only',
-          forceIsolatedWorktree: workspaceMode === 'isolated_worktree',
+          forceIsolatedWorktree:
+            workspaceMode === 'isolated_worktree' && !preCreatedIsolatedWorktree,
           capsuleMode,
           extraContextNote: `[Subagent 隔离配置] parentSessionId=${parent.id}, spawnDepth=${nextDepth}, contextMode=${contextMode}, workspaceMode=${workspaceMode}`,
           streamToChat: true,
@@ -2882,10 +3022,19 @@ export class PmoOrchestrator {
             wakePmo: shouldWake,
           });
         } else if (input.wait === false && parent.pmoRole === 'primary' && primary) {
-          const brief = (res.handoffSummary || res.finalText).replace(/\s+/g, ' ').trim().slice(0, 140);
+          const cleanAsyncText = res.finalText.trim();
+          let asyncDigest = cleanAsyncText || res.handoffSummary || '已输出结论';
+          if (cleanAsyncText.length > 2000) {
+            const { artifactId } = this.contextManager.archiveTextArtifact(
+              res.run.id,
+              `subagent:${resolvedRole.slug}`,
+              cleanAsyncText
+            );
+            asyncDigest = `${cleanAsyncText.slice(0, 1600).trimEnd()}\n…（完整结果共 ${cleanAsyncText.length} 字已归档至 #${artifactId}，如需细节请调用 artifact_read）`;
+          }
           this.notifyPrimaryPmo(
             project.id,
-            `✅ **${resolvedRole.name}**（\`${childId}\`）已完成异步任务：${brief || '已输出结论'}`,
+            `✅ **${resolvedRole.name}**（\`${childId}\`）已完成异步任务：\n${asyncDigest}`,
             { goalId: effectiveGoalId, sourceSessionId: childId, event: 'subagent_async_completed' }
           );
         }
@@ -3715,9 +3864,13 @@ export class PmoOrchestrator {
       }
 
       const externalMentions = mentionedRoles.filter((r) => r.id !== targetRole.id);
+      const routePrimaryMentionsViaPmo =
+        session.pmoRole === 'primary' && !activeGoalId && externalMentions.length > 0;
+      const wantsExplicitTask =
+        routePrimaryMentionsViaPmo && hasExplicitTaskCreationIntent(input.content);
 
-      // Pure direct chat (force worktree isolation whenever a writable Genie operates inside a task)
-      if (externalMentions.length === 0) {
+      // Pure direct chat (or Primary PMO console routing all @mentions through PMO first)
+      if (externalMentions.length === 0 || routePrimaryMentionsViaPmo) {
         const shownOpenIncidents =
           session.pmoRole === 'primary' ? this.listOpenIncidents(project.id).slice(0, 8) : [];
         const incidentSection =
@@ -3727,9 +3880,18 @@ export class PmoOrchestrator {
         const boardSummary = this.buildCompactBoardSummary(project.id, {
           includeIncidents: session.pmoRole !== 'primary',
         });
+        const mentionedSummary = externalMentions
+          .map((r) => `${r.name}(slug=${r.slug}, id=${r.id})`)
+          .join('、');
+        const explicitTaskHint = routePrimaryMentionsViaPmo
+          ? wantsExplicitTask
+            ? `[调度指引] 用户明确要求立项/新建支线任务，并点名了角色：${mentionedSummary}。请先调用 goal_upsert 创建对应支线 Goal，再使用 subagent_spawn(roleSlug=..., goalId=...) 派发任务；若涉及审阅主工作区未提交/未跟踪文件，请使用 workspaceMode="inherit" 或 permission="read_only"。`
+            : `[调度指引] 用户在主指挥台点名了角色：${mentionedSummary}。请你作为项目经理自主判断并统一调度：① 若单次调用即可解决（如审阅/挑战方案、问答调研），直接调用 subagent_spawn(roleSlug=..., workspaceMode="inherit") 派出即可，无需新建支线 Goal（若花名册中已有该专才的活跃子会话且属于延续追问，优先用 subagent_send 复用上下文）；② 若涉及多步研发/需跟踪验收，则先调 goal_upsert 建支线再派发。若涉及审阅主工作区未提交/未跟踪文件，务必用 workspaceMode="inherit" 或 permission="read_only"。`
+          : '';
         const prompt = session.externalSessionId
           ? [
               incidentSection,
+              explicitTaskHint,
               `当前看板快照：\n${boardSummary}`,
               `用户消息：\n${promptInput.content}`,
             ]
@@ -3739,6 +3901,7 @@ export class PmoOrchestrator {
               `项目：${project.name} (${project.repoPath})`,
               `第一性原理：\n${project.firstPrinciples}`,
               incidentSection,
+              explicitTaskHint,
               `当前看板快照：\n${boardSummary}`,
               `用户消息：\n${promptInput.content}`,
             ]
@@ -3821,7 +3984,11 @@ export class PmoOrchestrator {
       if (advisors.length > 0) {
         const advisorPromises = advisors.map(async (adv) => {
           const childSess =
-            activeGoalId && !adv.isCoordinator ? this.summonTaskGenie(activeGoalId, adv.id) : null;
+            activeGoalId && !adv.isCoordinator
+              ? this.summonTaskGenie(activeGoalId, adv.id)
+              : !adv.isCoordinator
+                ? this.ensureDirectMentionThread(session, adv)
+                : null;
           if (childSess) {
             this.insertMessage({
               sessionId: childSess.id,
@@ -3867,7 +4034,12 @@ export class PmoOrchestrator {
             },
           });
           if (savedAdv) assistantMessages.push(savedAdv);
-          handoffNotes.push(`【${adv.name} 独立意见】\n${res.handoffSummary}`);
+          const formattedAdvice = this.formatHandoffForCoordinator(
+            res.run.id,
+            `handoff:${adv.slug}`,
+            res.finalText
+          );
+          handoffNotes.push(`【${adv.name} 独立意见】\n${formattedAdvice}`);
         });
         await Promise.all(advisorPromises);
       }
@@ -3877,7 +4049,9 @@ export class PmoOrchestrator {
         const childSess =
           activeGoalId && !specRole.isCoordinator
             ? this.summonTaskGenie(activeGoalId, specRole.id)
-            : null;
+            : !specRole.isCoordinator
+              ? this.ensureDirectMentionThread(session, specRole)
+              : null;
         if (childSess) {
           this.insertMessage({
             sessionId: childSess.id,
@@ -3904,6 +4078,10 @@ export class PmoOrchestrator {
           .filter(Boolean)
           .join('\n\n');
 
+        const shouldUseWorktree =
+          Boolean(activeGoalId) ||
+          (specRole.permission === 'worktree_write' && !isReadOnlyReviewIntent(input.content));
+
         const res = await this.dispatchRoleTask({
           session,
           project,
@@ -3913,7 +4091,7 @@ export class PmoOrchestrator {
           permissionPreset: input.permissionPreset,
           resumeSessionId: childSess?.externalSessionId,
           externalSessionTargetId: childSess?.id,
-          useWorktree: true,
+          useWorktree: shouldUseWorktree,
           streamToChat: false,
           invokedSkills,
         });
@@ -3941,7 +4119,14 @@ export class PmoOrchestrator {
           },
         });
         if (savedSpec) assistantMessages.push(savedSpec);
-        handoffNotes.push(`【${specRole.name} 隔离工作树回执】\n${res.handoffSummary}`);
+        const formattedSpec = this.formatHandoffForCoordinator(
+          res.run.id,
+          `handoff:${specRole.slug}`,
+          res.finalText
+        );
+        handoffNotes.push(
+          `【${specRole.name} ${shouldUseWorktree ? '隔离工作树回执' : '主工作区回执'}】\n${formattedSpec}`
+        );
       }
 
       // 3) Coordinator synthesizes blind opinions + specialist handoffs into human-readable summary
