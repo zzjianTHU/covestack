@@ -73,13 +73,15 @@ export const RoleBadgeWall: React.FC = () => {
 
       {/* Hanging Lanyard Badge Wall */}
       <div className="flex-1 overflow-y-auto px-7 pt-2 pb-10">
-        <div className="mx-auto grid max-w-7xl grid-cols-1 gap-x-5 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {roles.map((role) => {
             const eng = engineMap.get(role.primaryEngineId);
             const isBusy = busyRoleIds.has(role.id);
             const baseCount = baseSkillNames.size;
             const specialSkills = (role.skillNames ?? []).filter((n) => !baseSkillNames.has(n));
             const specialCount = specialSkills.length;
+            const visibleSkills = specialSkills.slice(0, 3);
+            const overflowSkillCount = specialSkills.length - visibleSkills.length;
             const vendor = resolveEngineVendor({
               id: eng?.id || role.primaryEngineId,
               type: eng?.type,
@@ -119,19 +121,19 @@ export const RoleBadgeWall: React.FC = () => {
                   </div>
 
                   {/* Plush Avatar Stage */}
-                  <div className="relative mx-4 mt-3 flex h-32 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--cw-card-soft)] ring-1 ring-[var(--cw-border)]">
+                  <div className="relative mx-3.5 mt-2.5 flex h-28 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--cw-card-soft)] ring-1 ring-[var(--cw-border)]">
                     <div
                       aria-hidden
-                      className="pointer-events-none absolute h-24 w-24 rounded-full opacity-25 blur-2xl"
+                      className="pointer-events-none absolute h-20 w-20 rounded-full opacity-25 blur-2xl"
                       style={{ backgroundColor: role.accentColor }}
                     />
                     {isBusy && (
-                      <span className="cw-orbital-ring absolute h-24 w-24 rounded-full border-2 border-emerald-400/70" />
+                      <span className="cw-orbital-ring absolute h-20 w-20 rounded-full border-2 border-emerald-400/70" />
                     )}
                     <MascotAvatar
                       avatarKey={role.avatarKey}
                       accentColor={role.accentColor}
-                      size={86}
+                      size={76}
                       working={isBusy}
                       interactive
                     />
@@ -146,10 +148,10 @@ export const RoleBadgeWall: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Name, Subtitle, Permission, Unclamped Description & Bound Skills */}
-                  <div className="flex flex-1 flex-col px-4 pt-3.5 pb-3">
+                  {/* Name, Subtitle, Permission, Unclamped Description & Compact Bound Skills */}
+                  <div className="flex flex-1 flex-col px-3.5 pt-3 pb-2.5">
                     <div className="flex flex-wrap items-center justify-center gap-1.5 text-center">
-                      <span className="text-[14.5px] font-semibold tracking-tight text-[var(--cw-text)]">
+                      <span className="text-[14px] font-semibold tracking-tight text-[var(--cw-text)]">
                         {role.name}
                       </span>
                       {role.permission === 'read_only' && (
@@ -170,15 +172,15 @@ export const RoleBadgeWall: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    <div className="mt-0.5 text-center text-[11px] text-[var(--cw-text-faint)]">
+                    <div className="mt-0.5 text-center text-[10.5px] text-[var(--cw-text-faint)]">
                       @{role.slug} · {role.title}
                     </div>
-                    <p className="mt-2.5 text-left text-[12px] leading-relaxed text-[var(--cw-text-muted)]">
+                    <p className="mt-2 text-left text-[11.5px] leading-relaxed text-[var(--cw-text-muted)]">
                       {role.description}
                     </p>
-                    {specialSkills.length > 0 && (
-                      <div className="mt-2.5 flex flex-wrap gap-1">
-                        {specialSkills.map((sk) => (
+                    {visibleSkills.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {visibleSkills.map((sk) => (
                           <span
                             key={sk}
                             className="rounded-md border border-[var(--cw-border)] bg-[var(--cw-card-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--cw-text-muted)]"
@@ -186,6 +188,17 @@ export const RoleBadgeWall: React.FC = () => {
                             /{sk}
                           </span>
                         ))}
+                        {overflowSkillCount > 0 && (
+                          <span
+                            title={specialSkills
+                              .slice(3)
+                              .map((sk) => `/${sk}`)
+                              .join(' · ')}
+                            className="rounded-md border border-[var(--cw-border)] bg-[var(--cw-surface)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cw-text-faint)]"
+                          >
+                            +{overflowSkillCount}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -193,7 +206,7 @@ export const RoleBadgeWall: React.FC = () => {
                   {/* Bottom Engine Brand Logo + Full Visible Model Name */}
                   <div
                     title={`${eng?.name || role.primaryEngineId} · ${role.primaryModel} (${role.primaryEffort})`}
-                    className="mx-3.5 mb-3.5 mt-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[11px] font-medium"
+                    className="mx-3 mb-3 mt-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium"
                     style={{
                       backgroundColor: `${role.accentColor}16`,
                       color: 'var(--cw-text)',
