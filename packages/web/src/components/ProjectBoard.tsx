@@ -61,12 +61,11 @@ const LANES: {
 const HORIZON_SECTIONS: {
   id: GoalHorizon;
   label: string;
-  subtitle: string;
   dotColor: string;
 }[] = [
-  { id: 'near', label: '近期目标', subtitle: '当前核心迭代与闭环验证', dotColor: '#3b82f6' },
-  { id: 'mid', label: '中期目标', subtitle: '稳定性、配额路由与协同拓展', dotColor: '#8b5cf6' },
-  { id: 'far', label: '远期目标', subtitle: '多设备远程算力与团队扩展', dotColor: '#06b6d4' },
+  { id: 'near', label: '近期目标', dotColor: '#3b82f6' },
+  { id: 'mid', label: '中期目标', dotColor: '#8b5cf6' },
+  { id: 'far', label: '远期目标', dotColor: '#06b6d4' },
 ];
 
 const HORIZON_LABEL: Record<GoalHorizon, string> = {
@@ -509,7 +508,7 @@ export const ProjectBoard: React.FC = () => {
           <div className="mb-1.5 flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-blue-400">
               <Compass className="h-3.5 w-3.5" />
-              项目第一性原理（不可动摇基准）
+              项目第一性原理
             </span>
             {editingPrinciples ? (
               <div className="flex items-center gap-1.5 text-xs">
@@ -663,12 +662,7 @@ export const ProjectBoard: React.FC = () => {
                   </div>
 
                   <div className="mb-3 flex items-baseline justify-between">
-                    <div className="flex items-baseline gap-2.5">
-                      <h2 className="text-sm font-semibold">{sec.label}</h2>
-                      <span className="text-[11px] text-[var(--cw-text-faint)]">
-                        {sec.subtitle}
-                      </span>
-                    </div>
+                    <h2 className="text-sm font-semibold">{sec.label}</h2>
                     <span className="text-[11px] font-medium text-[var(--cw-text-muted)]">
                       已完成 {doneCount} / {secGoals.length}
                     </span>

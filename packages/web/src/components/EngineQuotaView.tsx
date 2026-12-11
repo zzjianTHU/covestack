@@ -356,6 +356,20 @@ export const EngineQuotaView: React.FC = () => {
                       ? `更新「${updatingEngine.name}」API Key / 备注`
                       : '一键粘贴 API Key → 自动配为原生 CLI 分身'}
                   </span>
+                  <InfoTooltip
+                    label="API 转 CLI 分身说明"
+                    content={
+                      <span>
+                        自动识别密钥协议、拉取模型列表并生成隔离的{' '}
+                        <code className="font-mono text-[var(--cw-text)]">CLAUDE_CONFIG_DIR</code> /{' '}
+                        <code className="font-mono text-[var(--cw-text)]">CODEX_HOME</code> /{' '}
+                        <code className="font-mono text-[var(--cw-text)]">GEMINI_API_KEY</code>{' '}
+                        运行环境（绝不修改你的{' '}
+                        <code className="font-mono text-[var(--cw-text)]">~/.claude</code> 或{' '}
+                        <code className="font-mono text-[var(--cw-text)]">~/.codex</code>）。
+                      </span>
+                    }
+                  />
                 </div>
                 <button
                   type="button"
@@ -369,10 +383,6 @@ export const EngineQuotaView: React.FC = () => {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-
-              <p className="text-[11.5px] leading-relaxed text-[var(--cw-text-muted)]">
-                自动识别密钥协议、拉取模型列表并生成隔离的 <code className="font-mono">CLAUDE_CONFIG_DIR</code> / <code className="font-mono">CODEX_HOME</code> / <code className="font-mono">GEMINI_API_KEY</code> 运行环境（绝不修改你的 <code className="font-mono">~/.claude</code> 或 <code className="font-mono">~/.codex</code>）。
-              </p>
 
               <div className="flex flex-wrap items-center gap-2">
                 <div className="flex min-w-[260px] flex-1 items-center gap-2 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-2 focus-within:border-[var(--cw-accent)]">

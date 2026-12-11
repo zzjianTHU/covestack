@@ -13,6 +13,7 @@ import { MascotAvatar } from './MascotAvatar';
 import { ColorSwatchPicker } from './ui/ColorSwatchPicker';
 import { EngineBrandIcon, resolveEngineVendor } from './ui/EngineBrandIcon';
 import { GlassSelect } from './ui/GlassSelect';
+import { InfoTooltip } from './ui/InfoTooltip';
 
 const BUILTIN_IDS = new Set(['claude', 'codex', 'gemini', 'catpaw', 'dsh', 'mock']);
 
@@ -412,14 +413,9 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
         <div className="flex items-center justify-between border-b border-[var(--cw-border)] px-5 py-4">
           <div className="flex items-center gap-3">
             <MascotAvatar avatarKey={avatarKey} accentColor={accentColor} size={36} />
-            <div>
-              <h3 className="text-sm font-semibold">
-                {isNew ? '新建协作 Genie' : `编辑 Genie · ${role.name}`}
-              </h3>
-              <p className="text-[11px] text-[var(--cw-text-muted)]">
-                可独立配置主引擎、模型、权限边界、Skills 绑定与额度降级备胎
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold">
+              {isNew ? '新建协作 Genie' : `编辑 Genie · ${role.name}`}
+            </h3>
           </div>
           <button
             type="button"
@@ -655,7 +651,7 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
           </div>
 
           <div>
-            <label className="mb-1 block text-[var(--cw-text-muted)]">工牌简述（展示在卡片正面）</label>
+            <label className="mb-1 block text-[var(--cw-text-muted)]">工牌简述</label>
             <textarea
               required
               rows={2}
@@ -678,14 +674,13 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
 
           {/* Two-Tier Skills Binding */}
           <div className="space-y-3 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface)] p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
-                <Globe className="h-3.5 w-3.5 text-emerald-400" />
-                全局基础 Skills（全员默认生效 · {baseSkills.length} 项）
-              </span>
-              <span className="text-[10.5px] text-[var(--cw-text-faint)]">
-                所有 Genie 自动注入，可在「设置 → 技能库」调整全局基础项
-              </span>
+            <div className="flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
+              <Globe className="h-3.5 w-3.5 text-emerald-400" />
+              <span>全局基础 Skills ({baseSkills.length})</span>
+              <InfoTooltip
+                label="全局基础 Skills 说明"
+                content="所有 Genie 默认自动注入，可在「设置 → 技能库」调整全局基础项"
+              />
             </div>
             {baseSkills.length === 0 ? (
               <p className="text-[11px] text-[var(--cw-text-faint)]">
@@ -708,14 +703,13 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
             )}
 
             <div className="border-t border-[var(--cw-border)]/70 pt-2.5">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
-                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                  专才特殊 Skills（当前 Genie 选配 · {skillNames.length} 已选）
-                </span>
-                <span className="text-[10.5px] text-[var(--cw-text-faint)]">
-                  仅传名称与 SKILL.md 路径，省 Token
-                </span>
+              <div className="mb-2 flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
+                <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                <span>专才特殊 Skills ({skillNames.length} 已选)</span>
+                <InfoTooltip
+                  label="专才 Skills 说明"
+                  content="按 Genie 单独选配；仅注入名称与 SKILL.md 路径，节省 Token"
+                />
               </div>
               {specializedSkills.length === 0 ? (
                 <p className="text-[11px] text-[var(--cw-text-faint)]">

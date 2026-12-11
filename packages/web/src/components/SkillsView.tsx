@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FileCode2, FolderOpen, Globe, RefreshCw, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { FileCode2, FolderOpen, Globe, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import type { ProjectRuleFile, SkillDescriptor, SkillTier } from '@coveworker/shared';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
@@ -124,20 +124,22 @@ export const SkillsView: React.FC = () => {
         <div className="mx-auto max-w-6xl space-y-6">
           {/* Active Project Context & Rule Files */}
           <section className="cw-glass rounded-2xl p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-medium text-[var(--cw-text)]">
-                <FolderOpen className="h-4 w-4 text-[var(--cw-text-muted)]" />
-                <span>当前项目规则文件</span>
-                {activeProject && (
-                  <span className="font-mono text-[11px] text-[var(--cw-text-faint)]">
-                    {activeProject.repoPath}
-                  </span>
-                )}
-              </div>
-              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--cw-text-muted)]">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                第一性原理优先于一切规则与 Skill
-              </span>
+            <div className="mb-3 flex items-center gap-2 text-xs font-medium text-[var(--cw-text)]">
+              <FolderOpen className="h-4 w-4 text-[var(--cw-text-muted)]" />
+              <span>当前项目规则文件</span>
+              <InfoTooltip
+                label="项目规则说明"
+                content={
+                  <div className="space-y-1">
+                    <div className="text-[var(--cw-text)]">第一性原理优先于一切规则与 Skill</div>
+                    {activeProject && (
+                      <div className="font-mono break-all text-[var(--cw-text-faint)]">
+                        项目目录：{activeProject.repoPath}
+                      </div>
+                    )}
+                  </div>
+                }
+              />
             </div>
 
             {ruleFiles.length === 0 ? (

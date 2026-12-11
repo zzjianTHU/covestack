@@ -1411,11 +1411,6 @@ export const ChatWorkspace: React.FC = () => {
                     ? activeGoal.title
                     : '有什么我可以帮你的？'}
             </h1>
-            {draftTask?.targetProjectId === null && (
-              <p className="mt-1.5 text-xs text-[var(--cw-text-faint)]">
-                不归属具体项目 · 不进项目看板 · 独立草稿目录运行
-              </p>
-            )}
           </div>
 
           {/* Centered Sky-Blue Glow Composer */}
@@ -1446,7 +1441,6 @@ export const ChatWorkspace: React.FC = () => {
                       value: '__scratch__',
                       label: '独立对话（未归类）',
                       group: '不归属项目',
-                      subLabel: '通用问答 / 调研草稿，不进项目看板',
                       icon: <MessageSquare className="h-3.5 w-3.5 text-[var(--cw-text-muted)]" />,
                     },
                   ]}

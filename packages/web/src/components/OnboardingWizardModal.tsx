@@ -163,17 +163,17 @@ export const OnboardingWizardModal: React.FC = () => {
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
               {setupWizardStep === 1 ? <Cpu className="h-4 w-4" /> : <Wand2 className="h-4 w-4" />}
             </span>
-            <div>
+            <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-[var(--cw-text)]">
                 {setupWizardStep === 1
                   ? 'CLI 引擎自动检测与安装'
                   : '智能打造 Genies · 模型组合推荐'}
               </h2>
-              <p className="text-[11px] text-[var(--cw-text-muted)]">
+              <span className="rounded-full bg-[var(--cw-card-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--cw-text-muted)]">
                 {setupWizardStep === 1
-                  ? `已检测到 ${okCount} / ${realEngines.length} 个本机可用 CLI，缺失项支持一键安装`
-                  : `基于本机 ${onlineEnginesCount} 个在线 CLI 的真实模型强项自动搭配团队`}
-              </p>
+                  ? `${okCount}/${realEngines.length} 可用`
+                  : `${onlineEnginesCount} 在线 CLI`}
+              </span>
             </div>
           </div>
 

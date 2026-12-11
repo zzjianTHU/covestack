@@ -499,13 +499,10 @@ export const DeliveryProfileView: React.FC = () => {
                         )}
                       </div>
 
-                      <div className="mt-3.5 text-[14px] font-semibold tracking-tight text-[var(--cw-text)]">
-                        {mode.title}
+                      <div className="mt-3.5 flex items-center gap-1.5 text-[14px] font-semibold tracking-tight text-[var(--cw-text)]">
+                        <span>{mode.title}</span>
+                        <InfoTooltip label={`${mode.title}说明`} content={mode.summary} />
                       </div>
-
-                      <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--cw-text-muted)]">
-                        {mode.summary}
-                      </p>
                     </div>
 
                     <div className="mt-4 space-y-1.5 border-t border-[var(--cw-border)] pt-3">
@@ -561,13 +558,12 @@ export const DeliveryProfileView: React.FC = () => {
             {guardsOpen && (
               <div className="divide-y divide-[var(--cw-border)] border-t border-[var(--cw-border)] px-5">
                 <div className="flex items-center justify-between gap-4 py-3.5">
-                  <div>
-                    <div className="text-[12.5px] font-medium text-[var(--cw-text)]">
-                      拦截删表等高危数据库改动
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] text-[var(--cw-text-muted)]">
-                      检测到 DROP / 删列等破坏性 SQL 或迁移变更时自动暂停，必须由你拍板才放行
-                    </p>
+                  <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--cw-text)]">
+                    <span>拦截删表等高危数据库改动</span>
+                    <InfoTooltip
+                      label="高危数据库拦截说明"
+                      content="检测到 DROP / 删列等破坏性 SQL 或迁移变更时自动暂停，必须由你拍板才放行"
+                    />
                   </div>
                   <ToggleSwitch
                     checked={Boolean(profile.blockDestructiveDb)}
@@ -582,13 +578,12 @@ export const DeliveryProfileView: React.FC = () => {
                 </div>
 
                 <div className="flex items-center justify-between gap-4 py-3.5">
-                  <div>
-                    <div className="text-[12.5px] font-medium text-[var(--cw-text)]">
-                      合并后自动清理临时 Worktree 分支
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] text-[var(--cw-text-muted)]">
-                      PR 合并或取消后自动归档 Diff 并回收临时工作目录
-                    </p>
+                  <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--cw-text)]">
+                    <span>合并后自动清理临时 Worktree 分支</span>
+                    <InfoTooltip
+                      label="Worktree 清理说明"
+                      content="PR 合并或取消后自动归档 Diff 并回收临时工作目录"
+                    />
                   </div>
                   <ToggleSwitch
                     checked={Boolean(profile.autoCleanupWorktree)}
@@ -603,18 +598,17 @@ export const DeliveryProfileView: React.FC = () => {
                 </div>
 
                 <div className="flex items-center justify-between gap-4 py-3.5">
-                  <div>
-                    <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--cw-text)]">
-                      <span>合并后自动编译验证</span>
-                      {autoVerifyEnabled && (
-                        <span className="rounded bg-[var(--cw-card-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--cw-text-muted)]">
-                          {isAutoDetectCmd ? '@auto 自动识别' : '自定义命令'}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] text-[var(--cw-text-muted)]">
-                      自动识别 Node / Rust / Go / Python 项目类型并运行一次编译/测试检查，可在高级选项中覆盖命令
-                    </p>
+                  <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--cw-text)]">
+                    <span>合并后自动编译验证</span>
+                    {autoVerifyEnabled && (
+                      <span className="rounded bg-[var(--cw-card-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--cw-text-muted)]">
+                        {isAutoDetectCmd ? '@auto 自动识别' : '自定义命令'}
+                      </span>
+                    )}
+                    <InfoTooltip
+                      label="自动编译验证说明"
+                      content="自动识别 Node / Rust / Go / Python 项目类型并运行一次编译/测试检查，可在高级选项中覆盖命令"
+                    />
                   </div>
                   <ToggleSwitch
                     checked={autoVerifyEnabled}
@@ -829,26 +823,32 @@ export const DeliveryProfileView: React.FC = () => {
                 {/* Feishu */}
                 <div className="py-3.5">
                   <div className="flex items-center justify-between gap-4">
-                    <div>
-                      <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--cw-text)]">
-                        <span>飞书自定义机器人卡片</span>
-                        {fsChannel && (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] ${
-                              fsChannel.status === 'connected'
-                                ? 'bg-emerald-500/15 text-emerald-500'
-                                : fsChannel.status === 'error'
-                                  ? 'bg-rose-500/15 text-rose-500'
-                                  : 'bg-[var(--cw-card-soft)] text-[var(--cw-text-muted)]'
-                            }`}
-                          >
-                            {fsChannel.statusMessage || '未启用'}
+                    <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--cw-text)]">
+                      <span>飞书自定义机器人卡片</span>
+                      {fsChannel && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] ${
+                            fsChannel.status === 'connected'
+                              ? 'bg-emerald-500/15 text-emerald-500'
+                              : fsChannel.status === 'error'
+                                ? 'bg-rose-500/15 text-rose-500'
+                                : 'bg-[var(--cw-card-soft)] text-[var(--cw-text-muted)]'
+                          }`}
+                        >
+                          {fsChannel.statusMessage || '未启用'}
+                        </span>
+                      )}
+                      <InfoTooltip
+                        label="飞书卡片回调说明"
+                        content={
+                          <span>
+                            卡片交互回调端点：
+                            <code className="font-mono text-[var(--cw-text)]">
+                              POST /api/channels/feishu/callback
+                            </code>
                           </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[11.5px] text-[var(--cw-text-muted)]">
-                        卡片交互回调端点：<code className="font-mono">POST /api/channels/feishu/callback</code>
-                      </p>
+                        }
+                      />
                     </div>
                     <ToggleSwitch
                       checked={fsEnabled}
@@ -887,26 +887,25 @@ export const DeliveryProfileView: React.FC = () => {
                 {/* Telegram */}
                 <div className="py-3.5">
                   <div className="flex items-center justify-between gap-4">
-                    <div>
-                      <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--cw-text)]">
-                        <span>Telegram Bot 长连接</span>
-                        {tgChannel && (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] ${
-                              tgChannel.status === 'connected'
-                                ? 'bg-emerald-500/15 text-emerald-500'
-                                : tgChannel.status === 'error'
-                                  ? 'bg-rose-500/15 text-rose-500'
-                                  : 'bg-[var(--cw-card-soft)] text-[var(--cw-text-muted)]'
-                            }`}
-                          >
-                            {tgChannel.statusMessage || '未启用'}
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[11.5px] text-[var(--cw-text-muted)]">
-                        支持直接回复消息或发送 /idea 记录灵感（无需公网 IP）
-                      </p>
+                    <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--cw-text)]">
+                      <span>Telegram Bot 长连接</span>
+                      {tgChannel && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] ${
+                            tgChannel.status === 'connected'
+                              ? 'bg-emerald-500/15 text-emerald-500'
+                              : tgChannel.status === 'error'
+                                ? 'bg-rose-500/15 text-rose-500'
+                                : 'bg-[var(--cw-card-soft)] text-[var(--cw-text-muted)]'
+                          }`}
+                        >
+                          {tgChannel.statusMessage || '未启用'}
+                        </span>
+                      )}
+                      <InfoTooltip
+                        label="Telegram Bot 说明"
+                        content="支持直接回复消息或发送 /idea 记录灵感（无需公网 IP）"
+                      />
                     </div>
                     <ToggleSwitch
                       checked={tgEnabled}
