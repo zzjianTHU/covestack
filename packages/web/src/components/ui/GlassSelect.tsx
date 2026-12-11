@@ -5,6 +5,7 @@ import { Check, ChevronDown } from 'lucide-react';
 export interface GlassSelectOption {
   value: string;
   label: string;
+  group?: string;
   subLabel?: string;
   icon?: React.ReactNode;
   badge?: string;
@@ -177,7 +178,7 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
         createPortal(
           <div
             ref={menuRef}
-            className="cw-popover cw-modal-pop fixed z-[9999] max-h-64 overflow-y-auto rounded-xl p-1 shadow-2xl"
+            className="cw-popover cw-modal-pop fixed z-[9999] max-h-72 overflow-y-auto rounded-xl p-1.5 shadow-2xl"
             style={{
               left: coords.left,
               top: coords.top,
@@ -191,51 +192,63 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
               options.map((opt, idx) => {
                 const isSelected = opt.value === value;
                 const isActive = idx === highlightIdx;
+                const showGroupHeader =
+                  Boolean(opt.group) && opt.group !== options[idx - 1]?.group;
                 return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onMouseEnter={() => setHighlightIdx(idx)}
-                    onClick={() => {
-                      onChange(opt.value);
-                      setOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                      isSelected
-                        ? 'bg-blue-500/15 text-[var(--cw-text)]'
-                        : isActive
-                          ? 'bg-[var(--cw-surface-hover)] text-[var(--cw-text)]'
-                          : 'text-[var(--cw-text-muted)]'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      {opt.dotColor && (
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: opt.dotColor }}
-                        />
-                      )}
-                      {opt.icon && <span className="shrink-0">{opt.icon}</span>}
-                      <div className="min-w-0">
-                        <div className="truncate font-medium text-[var(--cw-text)]">
-                          {opt.label}
-                        </div>
-                        {opt.subLabel && (
-                          <div className="truncate text-[10px] text-[var(--cw-text-faint)]">
-                            {opt.subLabel}
-                          </div>
-                        )}
+                  <React.Fragment key={opt.value}>
+                    {showGroupHeader && (
+                      <div
+                        className={`px-2.5 pb-1 text-[10.5px] font-medium text-[var(--cw-text-faint)] select-none ${
+                          idx > 0 ? 'mt-1.5 border-t border-[var(--cw-border)] pt-2' : 'pt-1'
+                        }`}
+                      >
+                        {opt.group}
                       </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {opt.badge && (
-                        <span className="rounded bg-[var(--cw-surface-hover)] px-1.5 py-0.5 text-[10px] text-[var(--cw-text-faint)]">
-                          {opt.badge}
-                        </span>
-                      )}
-                      {isSelected && <Check className="h-3.5 w-3.5 text-blue-400" />}
-                    </div>
-                  </button>
+                    )}
+                    <button
+                      type="button"
+                      onMouseEnter={() => setHighlightIdx(idx)}
+                      onClick={() => {
+                        onChange(opt.value);
+                        setOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition ${
+                        isSelected
+                          ? 'bg-blue-500/12 text-[var(--cw-text)]'
+                          : isActive
+                            ? 'bg-[var(--cw-surface-hover)] text-[var(--cw-text)]'
+                            : 'text-[var(--cw-text-muted)]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        {opt.dotColor && (
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: opt.dotColor }}
+                          />
+                        )}
+                        {opt.icon && <span className="shrink-0">{opt.icon}</span>}
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-[var(--cw-text)]">
+                            {opt.label}
+                          </div>
+                          {opt.subLabel && (
+                            <div className="truncate text-[10px] text-[var(--cw-text-faint)]">
+                              {opt.subLabel}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {opt.badge && (
+                          <span className="rounded bg-[var(--cw-surface-hover)] px-1.5 py-0.5 text-[10px] text-[var(--cw-text-faint)]">
+                            {opt.badge}
+                          </span>
+                        )}
+                        {isSelected && <Check className="h-3.5 w-3.5 text-blue-500" />}
+                      </div>
+                    </button>
+                  </React.Fragment>
                 );
               })
             )}

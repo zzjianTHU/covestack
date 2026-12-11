@@ -2,13 +2,17 @@ import React, { useEffect, useState } from 'react';
 
 interface AmbientBackgroundProps {
   theme: 'dark' | 'light';
+  surfaceStyle?: 'glass' | 'minimal';
 }
 
-export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({ theme }) => {
+export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
+  theme,
+  surfaceStyle = 'glass',
+}) => {
   const [pointer, setPointer] = useState({ x: 50, y: 25 });
 
   useEffect(() => {
-    if (theme === 'light') return;
+    if (theme === 'light' || surfaceStyle === 'minimal') return;
     let raf = 0;
     const onMove = (e: MouseEvent) => {
       if (raf) return;
@@ -25,13 +29,28 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({ theme }) =
       window.removeEventListener('mousemove', onMove);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [theme]);
+  }, [theme, surfaceStyle]);
+
+  if (surfaceStyle === 'minimal') {
+    return (
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 overflow-hidden"
+        style={{
+          background:
+            theme === 'light'
+              ? 'radial-gradient(ellipse 90% 55% at 50% 0%, #ffffff 0%, #f5f5f7 78%)'
+              : 'radial-gradient(ellipse 85% 50% at 50% 0%, rgba(255, 255, 255, 0.035) 0%, #0b0c0e 72%)',
+        }}
+      />
+    );
+  }
 
   if (theme === 'light') {
     return (
       <div
         aria-hidden
-        className="pointer-events-none fixed inset-0 overflow-hidden"
+        className="pointer-events-none absolute inset-0 overflow-hidden"
         style={{
           background:
             'radial-gradient(ellipse 75% 48% at 54% 18%, rgba(56, 189, 248, 0.065), transparent 68%), radial-gradient(ellipse 60% 45% at 50% 72%, rgba(96, 165, 250, 0.045), transparent 72%), #ffffff',
@@ -41,7 +60,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({ theme }) =
   }
 
   return (
-    <div aria-hidden className="pointer-events-none fixed inset-0 overflow-hidden">
+    <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
       {/* Deep space ink canvas */}
       <div
         className="absolute inset-0"

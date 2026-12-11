@@ -32,6 +32,7 @@ import { api } from '../lib/api';
 
 export type NavTab = 'chat' | 'board' | 'ideas' | 'roles' | 'skills' | 'engines' | 'delivery';
 export type RightPaneTab = 'overview' | 'review' | 'side_ask';
+export type SurfaceStyle = 'glass' | 'minimal';
 
 function formatUpdateApiError(err: unknown, fallback: string): string {
   const msg = err instanceof Error ? err.message : fallback;
@@ -97,6 +98,7 @@ export interface GoalActivityEntry {
 
 interface CoveState {
   theme: 'dark' | 'light';
+  surfaceStyle: SurfaceStyle;
   activeNav: NavTab;
   rightPaneOpen: boolean;
   rightPaneTab: RightPaneTab;
@@ -145,6 +147,8 @@ interface CoveState {
 
   setTheme: (t: 'dark' | 'light') => void;
   toggleTheme: () => void;
+  setSurfaceStyle: (s: SurfaceStyle) => void;
+  toggleSurfaceStyle: () => void;
   setActiveNav: (tab: NavTab) => void;
   setRightPaneOpen: (open: boolean) => void;
   setRightPaneTab: (tab: RightPaneTab) => void;
@@ -219,6 +223,8 @@ interface CoveState {
 
 export const useCoveStore = create<CoveState>((set, get) => ({
   theme: (localStorage.getItem('cove-theme') as 'dark' | 'light') || 'light',
+  surfaceStyle:
+    localStorage.getItem('covestack-surface-style') === 'minimal' ? 'minimal' : 'glass',
   activeNav: 'chat',
   rightPaneOpen: false,
   rightPaneTab: 'overview',
@@ -276,6 +282,15 @@ export const useCoveStore = create<CoveState>((set, get) => ({
     const next = get().theme === 'dark' ? 'light' : 'dark';
     get().setTheme(next);
   },
+  setSurfaceStyle: (s) => {
+    localStorage.setItem('covestack-surface-style', s);
+    document.documentElement.setAttribute('data-style', s);
+    set({ surfaceStyle: s });
+  },
+  toggleSurfaceStyle: () => {
+    const next: SurfaceStyle = get().surfaceStyle === 'glass' ? 'minimal' : 'glass';
+    get().setSurfaceStyle(next);
+  },
   setActiveNav: (tab) => set({ activeNav: tab }),
   setRightPaneOpen: (open) => set({ rightPaneOpen: open }),
   setRightPaneTab: (tab) => set({ rightPaneTab: tab, rightPaneOpen: true }),
@@ -298,6 +313,7 @@ export const useCoveStore = create<CoveState>((set, get) => ({
 
   bootstrap: async () => {
     document.documentElement.setAttribute('data-theme', get().theme);
+    document.documentElement.setAttribute('data-style', get().surfaceStyle);
     set({ loading: true });
     try {
       const [projects, roles, engines, quotas, workers, channels, appUpdate] = await Promise.all([
@@ -1172,6 +1188,9 @@ export const useCoveStore = create<CoveState>((set, get) => ({
               break;
             case 'engine:health':
               set({ engines: event.payload.engines });
+              break;
+            case 'roles:updated':
+              set({ roles: event.payload.roles });
               break;
             case 'worker:updated':
               set({ workers: event.payload.workers });

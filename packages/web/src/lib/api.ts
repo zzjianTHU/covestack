@@ -111,6 +111,10 @@ export const api = {
     request<Role>('/api/roles', { method: 'POST', body: JSON.stringify(body) }),
   updateRole: (roleId: string, body: Partial<Role>) =>
     request<Role>(`/api/roles/${roleId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteRole: (roleId: string) =>
+    request<{ ok: boolean; deletedId: string; roles: Role[] }>(`/api/roles/${roleId}`, {
+      method: 'DELETE',
+    }),
   getRoleRecommendations: () =>
     request<{
       onlineEngines: number;
@@ -411,6 +415,50 @@ export const api = {
   updateEngine: (engineId: string, body: Partial<EngineConfig>) =>
     request<EngineConfig>(`/api/engines/${engineId}`, {
       method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteEngine: (engineId: string) =>
+    request<{ ok: boolean; id: string; engines: EngineConfig[] }>(`/api/engines/${engineId}`, {
+      method: 'DELETE',
+    }),
+  probeCliApi: (body: {
+    apiKey?: string;
+    baseUrl?: string;
+    protocolHint?: 'auto' | 'anthropic' | 'openai' | 'gemini';
+  }) =>
+    request<{
+      ok: boolean;
+      protocol?: 'anthropic' | 'openai' | 'gemini';
+      targetCliType?: 'claude' | 'codex' | 'gemini';
+      providerName?: string;
+      baseUrl?: string;
+      defaultModel?: string;
+      availableModels?: string[];
+      latencyMs?: number;
+      needBaseUrl?: boolean;
+      message: string;
+    }>('/api/engines/probe-cli-api', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  autoConnectCliApi: (body: {
+    apiKey: string;
+    baseUrl?: string;
+    alias?: string;
+    engineId?: string;
+    protocolHint?: 'auto' | 'anthropic' | 'openai' | 'gemini';
+  }) =>
+    request<{
+      ok: boolean;
+      engine?: EngineConfig | null;
+      engines?: EngineConfig[];
+      cliInstalled?: boolean;
+      installHint?: string;
+      latencyMs?: number;
+      needBaseUrl?: boolean;
+      message: string;
+    }>('/api/engines/autoconnect-cli', {
+      method: 'POST',
       body: JSON.stringify(body),
     }),
 

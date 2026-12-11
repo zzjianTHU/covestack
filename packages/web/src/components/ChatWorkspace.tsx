@@ -11,6 +11,7 @@ import {
   GitBranch,
   GitMerge,
   HelpCircle,
+  Layers,
   Lightbulb,
   Moon,
   MoreHorizontal,
@@ -77,6 +78,8 @@ export const ChatWorkspace: React.FC = () => {
   const {
     theme,
     toggleTheme,
+    surfaceStyle,
+    toggleSurfaceStyle,
     sessions,
     activeSessionId,
     activeProjectId,
@@ -1490,6 +1493,23 @@ export const ChatWorkspace: React.FC = () => {
             {((isPmoConsole && !isReadOnlyShift) || isReadOnlyShift || activeGoal) && (
               <span className="mx-0.5 h-3.5 w-px bg-[var(--cw-border-strong)]" />
             )}
+
+            <button
+              type="button"
+              onClick={toggleSurfaceStyle}
+              title={
+                surfaceStyle === 'glass'
+                  ? '界面风格：玻璃拟态（点击切换极简黑白灰）'
+                  : '界面风格：极简黑白灰（点击切换玻璃拟态）'
+              }
+              className={`rounded-full p-1.5 transition ${
+                surfaceStyle === 'minimal'
+                  ? 'bg-[var(--cw-active-pill)] text-[var(--cw-active-pill-text)]'
+                  : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+            </button>
 
             <button
               type="button"

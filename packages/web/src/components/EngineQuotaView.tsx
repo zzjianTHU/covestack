@@ -1,20 +1,29 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   CheckCircle2,
-  Cpu,
+  KeyRound,
   Laptop,
+  Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Server,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
 import type { EngineConfig } from '@coveworker/shared';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
+import { EngineBrandIcon, resolveEngineVendor, type EngineVendorKey } from './ui/EngineBrandIcon';
+import { GlassSelect } from './ui/GlassSelect';
+
+const BUILTIN_ENGINE_IDS = new Set(['claude', 'codex', 'gemini', 'catpaw', 'dsh', 'mock']);
 
 const ENGINE_CAPABILITIES: Record<string, string[]> = {
+  claude: ['MCP', 'Worktree 隔离开发', 'Hooks'],
   gemini: ['MCP', '无头浏览器', '多模态'],
   codex: ['MCP', '沙箱执行', '高严谨代码'],
   catpaw: ['MCP', '多模型路由'],
@@ -23,26 +32,96 @@ const ENGINE_CAPABILITIES: Record<string, string[]> = {
 };
 
 const HEALTH_BADGE: Record<EngineConfig['healthStatus'], { label: string; cls: string }> = {
-  ok: { label: '可用', cls: 'bg-emerald-500/15 text-emerald-400' },
-  missing: { label: '未安装', cls: 'bg-slate-500/20 text-slate-400' },
-  broken: { label: '环境异常', cls: 'bg-rose-500/20 text-rose-400' },
-  signedout: { label: '未登录', cls: 'bg-amber-500/20 text-amber-400' },
-  rate_limited: { label: '限流冷却中', cls: 'bg-amber-500/20 text-amber-300' },
+  ok: { label: '可用', cls: 'bg-emerald-500/15 text-emerald-500' },
+  missing: { label: '未安装', cls: 'bg-slate-500/15 text-[var(--cw-text-muted)]' },
+  broken: { label: '环境异常', cls: 'bg-rose-500/15 text-rose-500' },
+  signedout: { label: '未登录 / 未配密钥', cls: 'bg-amber-500/15 text-amber-500' },
+  rate_limited: { label: '限流冷却中', cls: 'bg-amber-500/15 text-amber-500' },
 };
 
+function detectLiveKeyPreview(
+  rawInput: string,
+  protocolHint: 'auto' | 'anthropic' | 'openai' | 'gemini'
+): { vendor: EngineVendorKey; label: string } | null {
+  const s = rawInput.trim();
+  if (!s) return null;
+  if (protocolHint === 'anthropic' || /sk-ant-|ANTHROPIC_/i.test(s)) {
+    return { vendor: 'claude', label: 'Anthropic → Claude CLI' };
+  }
+  if (protocolHint === 'gemini' || /AIza[0-9A-Za-z_-]{20,}|GEMINI_/i.test(s)) {
+    return { vendor: 'gemini', label: 'Gemini → Gemini CLI' };
+  }
+  if (/sk-or-v1-/i.test(s)) {
+    return { vendor: 'openrouter', label: 'OpenRouter → Codex CLI' };
+  }
+  if (protocolHint === 'openai' || /sk-[A-Za-z0-9_-]{16,}/.test(s)) {
+    return { vendor: 'codex', label: 'OpenAI 兼容 → Codex CLI' };
+  }
+  return { vendor: 'cli', label: '自动探测 → CLI 分身' };
+}
+
 export const EngineQuotaView: React.FC = () => {
-  const { engines, quotas, workers, refreshEnginesAndQuota, setSetupWizardStep, showToast } =
-    useCoveStore();
+  const {
+    engines,
+    quotas,
+    workers,
+    refreshEnginesAndQuota,
+    refreshRoles,
+    setSetupWizardStep,
+    showToast,
+  } = useCoveStore();
+
   const [checking, setChecking] = useState(false);
   const [addingCli, setAddingCli] = useState(false);
 
+  // API-to-CLI profile configurator state
+  const [apiBarOpen, setApiBarOpen] = useState(false);
+  const [updatingEngine, setUpdatingEngine] = useState<EngineConfig | null>(null);
+  const [apiInput, setApiInput] = useState('');
+  const [baseUrlInput, setBaseUrlInput] = useState('');
+  const [showBaseUrlInput, setShowBaseUrlInput] = useState(false);
+  const [aliasInput, setAliasInput] = useState('');
+  const [protocolHint, setProtocolHint] = useState<'auto' | 'anthropic' | 'openai' | 'gemini'>(
+    'auto'
+  );
+  const [connectingApi, setConnectingApi] = useState(false);
+  const [apiFeedback, setApiFeedback] = useState<{
+    ok: boolean;
+    message: string;
+    cliInstalled?: boolean;
+    installHint?: string;
+  } | null>(null);
+
+  // Inline rename & delete state
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // Custom generic CLI modal state
   const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
   const [newBin, setNewBin] = useState('');
   const [newModel, setNewModel] = useState('default');
-  const [newTemplate, setNewTemplate] = useState('--cwd {{cwd}} --model {{model}} --prompt {{prompt}}');
+  const [newTemplate, setNewTemplate] = useState(
+    '--cwd {{cwd}} --model {{model}} --prompt {{prompt}}'
+  );
 
+  const apiInputRef = useRef<HTMLInputElement>(null);
+  const baseUrlInputRef = useRef<HTMLInputElement>(null);
   const quotaMap = new Map(quotas.map((q) => [q.engineId, q]));
+
+  // Sort healthy built-ins & active API-to-CLI profiles before missing/mock engines
+  const sortedEngines = [...engines].sort((a, b) => {
+    const score = (e: EngineConfig) => {
+      if (e.id === 'mock') return 4;
+      if (e.healthStatus === 'ok') return 0;
+      if (e.healthStatus === 'rate_limited') return 1;
+      if (e.healthStatus === 'signedout' || e.healthStatus === 'broken') return 2;
+      return 3;
+    };
+    return score(a) - score(b);
+  });
 
   const handleRecheck = async () => {
     setChecking(true);
@@ -52,6 +131,138 @@ export const EngineQuotaView: React.FC = () => {
       showToast('已完成本机 CLI 引擎自检');
     } finally {
       setChecking(false);
+    }
+  };
+
+  const openApiBarFor = (target: EngineConfig | null) => {
+    setUpdatingEngine(target);
+    setApiBarOpen(true);
+    setApiFeedback(null);
+    setApiInput('');
+    if (target) {
+      setAliasInput(target.name);
+      const existingBase = target.envVars?.COVE_API_BASE_URL || '';
+      setBaseUrlInput(existingBase);
+      setShowBaseUrlInput(Boolean(existingBase));
+      setProtocolHint(
+        target.type === 'claude'
+          ? 'anthropic'
+          : target.type === 'gemini'
+            ? 'gemini'
+            : target.type === 'codex'
+              ? 'openai'
+              : 'auto'
+      );
+    } else {
+      setAliasInput('');
+      setBaseUrlInput('');
+      setShowBaseUrlInput(false);
+      setProtocolHint('auto');
+    }
+    setTimeout(() => {
+      apiInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      apiInputRef.current?.focus();
+    }, 30);
+  };
+
+  const handleAutoConnectCliApi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (connectingApi) return;
+
+    const trimmedKey = apiInput.trim();
+    if (!trimmedKey && updatingEngine && aliasInput.trim()) {
+      const nextName = aliasInput.trim();
+      setConnectingApi(true);
+      try {
+        await api.updateEngine(updatingEngine.id, { name: nextName });
+        await refreshEnginesAndQuota();
+        setApiBarOpen(false);
+        setUpdatingEngine(null);
+        showToast(`已重命名为「${nextName}」`);
+      } catch (err) {
+        setApiFeedback({
+          ok: false,
+          message: err instanceof Error ? err.message : '更新名称失败',
+        });
+      } finally {
+        setConnectingApi(false);
+      }
+      return;
+    }
+
+    if (!trimmedKey) return;
+    setConnectingApi(true);
+    setApiFeedback(null);
+    try {
+      const res = await api.autoConnectCliApi({
+        apiKey: trimmedKey,
+        baseUrl: showBaseUrlInput && baseUrlInput.trim() ? baseUrlInput.trim() : undefined,
+        alias: aliasInput.trim() || undefined,
+        engineId: updatingEngine?.id,
+        protocolHint,
+      });
+      if (!res.ok) {
+        setApiFeedback({
+          ok: false,
+          message: res.message,
+        });
+        if (res.needBaseUrl) {
+          setShowBaseUrlInput(true);
+          setTimeout(() => baseUrlInputRef.current?.focus(), 40);
+        }
+        return;
+      }
+
+      await Promise.all([refreshEnginesAndQuota(), refreshRoles()]);
+      setApiInput('');
+      setAliasInput('');
+      setBaseUrlInput('');
+      setUpdatingEngine(null);
+      setApiFeedback({
+        ok: true,
+        message: res.message,
+        cliInstalled: res.cliInstalled,
+        installHint: res.installHint,
+      });
+      if (res.cliInstalled) {
+        showToast(`已配好原生 CLI 分身「${res.engine?.name || 'CLI 分身'}」，可在 Genies 工牌中绑定`);
+      } else {
+        showToast('API 分身配置已写入，请先安装对应 CLI 工具后启用');
+      }
+    } catch (err) {
+      setApiFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : '自动探测并配置 CLI 分身失败',
+      });
+    } finally {
+      setConnectingApi(false);
+    }
+  };
+
+  const handleSaveRename = async (eng: EngineConfig) => {
+    const next = renameDraft.trim();
+    setRenamingId(null);
+    if (!next || next === eng.name) return;
+    try {
+      await api.updateEngine(eng.id, { name: next });
+      await refreshEnginesAndQuota();
+      showToast(`已重命名为「${next}」`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '重命名失败');
+    }
+  };
+
+  const handleDeleteEngine = async (eng: EngineConfig) => {
+    setDeletingId(eng.id);
+    try {
+      await api.deleteEngine(eng.id);
+      setConfirmDeleteId(null);
+      await Promise.all([refreshEnginesAndQuota(), refreshRoles()]);
+      showToast(`已移除 CLI 配置「${eng.name}」`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '移除失败');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -78,92 +289,358 @@ export const EngineQuotaView: React.FC = () => {
     }
   };
 
+  const livePreview = detectLiveKeyPreview(apiInput, protocolHint);
+
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--cw-border)] px-7 py-4">
-        <div>
-          <h1 className="text-base font-semibold tracking-tight">CLI 引擎与算力节点</h1>
-          <p className="text-xs text-[var(--cw-text-muted)]">
-            管理本机与远程编码助手健康状态，遇到真实限流或不可用时自动按角色降级链无缝接力
+    <div className="flex h-full min-w-0 flex-col overflow-hidden">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--cw-border)] bg-[var(--cw-bg)] px-7 py-4">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">
+            CLI 引擎与算力节点
+          </h1>
+          <p className="mt-0.5 text-xs text-[var(--cw-text-muted)]">
+            统一编排原生 CLI（无平台自研 Harness）；API Key 会自动隔离写入专属 CLI Profile 目录，不覆盖本机全局登录态
           </p>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2 whitespace-nowrap">
           <button
+            type="button"
             onClick={() => setSetupWizardStep(1)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-500/10 px-3.5 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-1.5 text-xs font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)]"
           >
-            <Wrench className="h-3.5 w-3.5" />
-            CLI 安装与引导向导
+            <Wrench className="h-3.5 w-3.5 text-[var(--cw-text-muted)]" />
+            <span>CLI 安装引导</span>
           </button>
           <button
+            type="button"
+            disabled={checking}
             onClick={() => void handleRecheck()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3.5 py-1.5 text-xs hover:bg-[var(--cw-surface-hover)]"
+            className="inline-flex min-w-[96px] items-center justify-center gap-1.5 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-1.5 text-xs font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)] disabled:cursor-wait"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
-            重新检测本机 CLI
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-[var(--cw-text-muted)] ${checking ? 'animate-spin' : ''}`}
+            />
+            <span>{checking ? '检测中...' : '重新检测'}</span>
           </button>
           <button
+            type="button"
             onClick={() => setAddingCli(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-1.5 text-xs font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)]"
           >
-            <Plus className="h-3.5 w-3.5" />
-            挂载自定义 CLI
+            <Plus className="h-3.5 w-3.5 text-[var(--cw-text-muted)]" />
+            <span>挂载自定义 CLI</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => (apiBarOpen && !updatingEngine ? setApiBarOpen(false) : openApiBarFor(null))}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--cw-text)] px-3.5 py-1.5 text-xs font-medium text-[var(--cw-bg)] transition hover:opacity-90"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>粘贴 API 配为 CLI 分身</span>
           </button>
         </div>
       </header>
 
       <div className="flex-1 overflow-y-auto px-7 py-5">
         <div className="mx-auto max-w-5xl space-y-6">
-          {/* Engine Cards */}
+          {/* Collapsible 1-Paste API-to-CLI Profile Bar */}
+          {apiBarOpen && (
+            <form
+              onSubmit={handleAutoConnectCliApi}
+              className="cw-glass space-y-3 rounded-2xl border-[var(--cw-border-strong)] p-4 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-[var(--cw-accent)]" />
+                  <span className="font-semibold text-[var(--cw-text)]">
+                    {updatingEngine
+                      ? `更新「${updatingEngine.name}」API Key / 备注`
+                      : '一键粘贴 API Key → 自动配为原生 CLI 分身'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApiBarOpen(false);
+                    setUpdatingEngine(null);
+                    setApiFeedback(null);
+                  }}
+                  className="rounded-lg p-1 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <p className="text-[11.5px] leading-relaxed text-[var(--cw-text-muted)]">
+                自动识别密钥协议、拉取模型列表并生成隔离的 <code className="font-mono">CLAUDE_CONFIG_DIR</code> / <code className="font-mono">CODEX_HOME</code> / <code className="font-mono">GEMINI_API_KEY</code> 运行环境（绝不修改你的 <code className="font-mono">~/.claude</code> 或 <code className="font-mono">~/.codex</code>）。
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex min-w-[260px] flex-1 items-center gap-2 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-2 focus-within:border-[var(--cw-accent)]">
+                  {livePreview && (
+                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--cw-card-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--cw-text)]">
+                      <EngineBrandIcon vendor={livePreview.vendor} size={13} />
+                      <span>{livePreview.label}</span>
+                    </span>
+                  )}
+                  <input
+                    ref={apiInputRef}
+                    type="password"
+                    autoComplete="off"
+                    value={apiInput}
+                    onChange={(e) => setApiInput(e.target.value)}
+                    placeholder="粘贴 sk-... / sk-ant-... / AIza... 或包含 BaseURL+Key 的环境变量片段"
+                    className="min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:text-[var(--cw-text-faint)]"
+                  />
+                </div>
+
+                <GlassSelect
+                  size="sm"
+                  className="w-44"
+                  value={protocolHint}
+                  onChange={(v) =>
+                    setProtocolHint(v as 'auto' | 'anthropic' | 'openai' | 'gemini')
+                  }
+                  options={[
+                    { value: 'auto', label: '自动识别协议' },
+                    { value: 'anthropic', label: 'Anthropic → Claude CLI' },
+                    { value: 'openai', label: 'OpenAI 兼容 → Codex CLI' },
+                    { value: 'gemini', label: 'Gemini → Gemini CLI' },
+                  ]}
+                />
+
+                <button
+                  type="submit"
+                  disabled={connectingApi || (!apiInput.trim() && !updatingEngine)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--cw-text)] px-4 py-2 font-medium text-[var(--cw-bg)] transition hover:opacity-90 disabled:opacity-45"
+                >
+                  {connectingApi && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{connectingApi ? '探测并配置中...' : '检测并生成分身'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  value={aliasInput}
+                  onChange={(e) => setAliasInput(e.target.value)}
+                  placeholder="可选备注名（如：Claude 中转 1 号 / 团队 Codex API）"
+                  className="min-w-[200px] flex-1 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface)] px-3 py-1.5 text-[11.5px] outline-none focus:border-[var(--cw-border-strong)]"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setShowBaseUrlInput((v) => !v)}
+                  className="rounded-xl border border-[var(--cw-border)] px-3 py-1.5 text-[11px] text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                >
+                  {showBaseUrlInput ? '收起自定义 Base URL' : '+ 自定义中转站 Base URL'}
+                </button>
+              </div>
+
+              {showBaseUrlInput && (
+                <input
+                  ref={baseUrlInputRef}
+                  value={baseUrlInput}
+                  onChange={(e) => setBaseUrlInput(e.target.value)}
+                  placeholder="例如：https://api.example.com/v1"
+                  className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface)] px-3 py-1.5 font-mono text-[11.5px] outline-none focus:border-[var(--cw-border-strong)]"
+                />
+              )}
+
+              {apiFeedback && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11.5px] ${
+                    apiFeedback.ok
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
+                      : 'border-rose-500/30 bg-rose-500/10 text-rose-500'
+                  }`}
+                >
+                  <span>{apiFeedback.message}</span>
+                  {apiFeedback.ok && apiFeedback.cliInstalled === false && (
+                    <button
+                      type="button"
+                      onClick={() => setSetupWizardStep(1)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--cw-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--cw-text)] underline-offset-2 hover:underline"
+                    >
+                      <Wrench className="h-3 w-3" />
+                      打开安装向导{apiFeedback.installHint ? ` (${apiFeedback.installHint})` : ''}
+                    </button>
+                  )}
+                </div>
+              )}
+            </form>
+          )}
+
+          {/* 2-Column Bento CLI Engine Grid */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {engines.map((eng) => {
+            {sortedEngines.map((eng) => {
               const badge = HEALTH_BADGE[eng.healthStatus];
               const q = quotaMap.get(eng.id);
+              const isCustom = !BUILTIN_ENGINE_IDS.has(eng.id);
+              const isApiProfile = Boolean(
+                eng.envVars?.COVE_API_KEY_HINT || eng.envVars?.COVE_PROFILE_DIR
+              );
+              const keyHint = eng.envVars?.COVE_API_KEY_HINT;
+              const vendor = resolveEngineVendor({
+                id: eng.id,
+                type: eng.type,
+                name: eng.name,
+                baseUrl: eng.envVars?.COVE_API_BASE_URL || eng.binaryPath,
+              });
+              const caps = ENGINE_CAPABILITIES[eng.id] || ENGINE_CAPABILITIES[eng.type];
+
               return (
-                <div key={eng.id} className="cw-glass rounded-2xl p-4 text-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--cw-surface-strong)] ring-1 ring-[var(--cw-border)]">
-                        <Cpu className="h-4 w-4 text-blue-400" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-semibold">{eng.name}</span>
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}>
-                            {badge.label}
-                          </span>
+                <div
+                  key={eng.id}
+                  className="cw-glass group flex flex-col justify-between rounded-2xl p-4 text-xs transition hover:border-[var(--cw-border-strong)]"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface-strong)] text-[var(--cw-text)] shadow-2xs">
+                          <EngineBrandIcon vendor={vendor} size={20} />
                         </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-[var(--cw-text-faint)]">
-                          {eng.binaryPath} {eng.version ? `· ${eng.version}` : ''}
-                        </div>
-                        {(ENGINE_CAPABILITIES[eng.id] || ENGINE_CAPABILITIES[eng.type]) && (
-                          <div className="mt-1.5 flex flex-wrap gap-1">
-                            {(ENGINE_CAPABILITIES[eng.id] || ENGINE_CAPABILITIES[eng.type]).map((cap) => (
-                              <span
-                                key={cap}
-                                className="rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] px-2 py-0.5 text-[10px] text-[var(--cw-text-muted)]"
-                              >
-                                {cap}
+
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {renamingId === eng.id ? (
+                              <input
+                                autoFocus
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onBlur={() => void handleSaveRename(eng)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleSaveRename(eng);
+                                  } else if (e.key === 'Escape') {
+                                    setRenamingId(null);
+                                  }
+                                }}
+                                className="w-40 rounded-md border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-1.5 py-0.5 text-[13px] font-semibold text-[var(--cw-text)] outline-none"
+                              />
+                            ) : (
+                              <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--cw-text)]">
+                                {eng.name}
                               </span>
-                            ))}
+                            )}
+
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}
+                            >
+                              {badge.label}
+                            </span>
+
+                            {isApiProfile && (
+                              <span className="shrink-0 rounded-md bg-[var(--cw-active-pill)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--cw-active-pill-text)]">
+                                CLI 分身
+                              </span>
+                            )}
+
+                            {keyHint && (
+                              <span className="font-mono text-[10.5px] text-[var(--cw-text-faint)]">
+                                {keyHint}
+                              </span>
+                            )}
                           </div>
-                        )}
+
+                          <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--cw-text-faint)]">
+                            {eng.binaryPath}
+                            {eng.version ? ` · ${eng.version}` : ''}
+                            {eng.defaultModel ? ` · ${eng.defaultModel}` : ''}
+                          </div>
+
+                          {caps && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {caps.map((cap) => (
+                                <span
+                                  key={cap}
+                                  className="rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] px-2 py-0.5 text-[10px] text-[var(--cw-text-muted)]"
+                                >
+                                  {cap}
+                                </span>
+                              ))}
+                              {eng.availableModels.length > 0 && (
+                                <span className="rounded-full bg-[var(--cw-card-soft)] px-2 py-0.5 text-[10px] text-[var(--cw-text-faint)]">
+                                  {eng.availableModels.length} 个模型
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </div>
+
+                      {isCustom && (
+                        <div className="flex shrink-0 items-center gap-1">
+                          {confirmDeleteId === eng.id ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={deletingId === eng.id}
+                                onClick={() => void handleDeleteEngine(eng)}
+                                className="rounded-lg bg-rose-600 px-2 py-1 text-[10.5px] font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                              >
+                                {deletingId === eng.id ? '移除中...' : '确认移除'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="rounded-lg px-2 py-1 text-[10.5px] text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
+                              >
+                                取消
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                title="修改备注名称"
+                                onClick={() => {
+                                  setRenamingId(eng.id);
+                                  setRenameDraft(eng.name);
+                                }}
+                                className="rounded-lg p-1.5 text-[var(--cw-text-faint)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              {isApiProfile && (
+                                <button
+                                  type="button"
+                                  title="更换此 CLI 分身的 API Key"
+                                  onClick={() => openApiBarFor(eng)}
+                                  className="rounded-lg border border-[var(--cw-border)] bg-[var(--cw-surface)] px-2 py-1 text-[10.5px] font-medium text-[var(--cw-text-muted)] transition hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)]"
+                                >
+                                  换密钥
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                title="移除该 CLI 配置"
+                                onClick={() => setConfirmDeleteId(eng.id)}
+                                className="rounded-lg p-1.5 text-[var(--cw-text-faint)] transition hover:bg-rose-500/12 hover:text-rose-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </div>
+
+                    <p className="mt-3 text-[11.5px] text-[var(--cw-text-muted)]">
+                      {eng.healthMessage}
+                    </p>
+
+                    {eng.fixHint && eng.healthStatus !== 'ok' && (
+                      <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-500">
+                        <Wrench className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>{eng.fixHint}</span>
+                      </div>
+                    )}
                   </div>
 
-                  <p className="mt-3 text-[11.5px] text-[var(--cw-text-muted)]">{eng.healthMessage}</p>
-
-                  {eng.fixHint && eng.healthStatus !== 'ok' && (
-                    <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-300">
-                      <Wrench className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span>{eng.fixHint}</span>
-                    </div>
-                  )}
-
-                  {/* Compact Real Token Consumption Summary */}
                   {q && (
-                    <div className="mt-3.5 flex items-center justify-between border-t border-[var(--cw-border)] pt-3 text-[11px] text-[var(--cw-text-muted)]">
+                    <div className="mt-3.5 flex items-center justify-between border-t border-[var(--cw-border)] pt-2.5 text-[11px] text-[var(--cw-text-muted)]">
                       <span>累计消耗（不含缓存）</span>
                       <span className="font-mono tabular-nums text-[var(--cw-text)]">
                         近 3h {(q.window3hUsedTokens / 1000).toFixed(1)}k · 近 7 天{' '}
@@ -176,15 +653,15 @@ export const EngineQuotaView: React.FC = () => {
             })}
           </div>
 
-          {/* Hub / WorkerNode Topology (Local + Remote Readiness) */}
+          {/* Hub / WorkerNode Topology */}
           <div className="cw-glass rounded-2xl p-5 text-xs">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Server className="h-4 w-4 text-emerald-400" />
+                <Server className="h-4 w-4 text-emerald-500" />
                 <span className="text-sm font-semibold">调度算力节点 (Hub / WorkerNode)</span>
               </div>
-              <span className="rounded-full bg-blue-500/15 px-2.5 py-0.5 text-[11px] text-blue-400">
-                已解耦架构 · 支持远期接入远程设备
+              <span className="rounded-full bg-[var(--cw-active-pill)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--cw-active-pill-text)]">
+                已解耦架构 · V2 WSS Relay 即将上线
               </span>
             </div>
 
@@ -192,35 +669,34 @@ export const EngineQuotaView: React.FC = () => {
               {workers.map((w) => (
                 <div
                   key={w.id}
-                  className="flex items-center justify-between rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/45 p-3"
+                  className="flex items-center justify-between rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)]/70 p-3"
                 >
                   <div className="flex items-center gap-2.5">
-                    <Laptop className="h-4 w-4 text-emerald-400" />
+                    <Laptop className="h-4 w-4 text-emerald-500" />
                     <div>
-                      <div className="flex items-center gap-1.5 font-medium">
+                      <div className="flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
                         {w.name}
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
                       </div>
                       <div className="text-[11px] text-[var(--cw-text-faint)]">
                         支持：{w.capabilities.join(' · ')}
                       </div>
                     </div>
                   </div>
-                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] text-emerald-400">
+                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-500">
                     {w.status === 'busy' ? `运行中 (${w.activeRunCount})` : '在线待命'}
                   </span>
                 </div>
               ))}
 
               <div className="flex items-start gap-2.5 rounded-xl border border-dashed border-[var(--cw-border-strong)] p-3 text-[11.5px] text-[var(--cw-text-muted)]">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--cw-accent)]" />
                 <div>
                   <div className="font-medium text-[var(--cw-text)]">
-                    远程电脑 / 同事闲散 Agent 接入（V2 协议已预留）
+                    24×7 服务器与远程好友节点（Phase 2 / 3b）
                   </div>
                   <p className="mt-0.5 text-[11px] text-[var(--cw-text-faint)]">
-                    PMO 与底层进程通过 <code className="font-mono">WorkerNode</code>{' '}
-                    接口彻底解耦。后续在另一台电脑运行轻量 Runner 并连入本机 Hub，即可认领独立 Worktree 任务并回传分支。
+                    后续通过无状态出站 WSS Relay，即可零 Tailscale 接入 24×7 常驻 PMO 主机与沙箱隔离的好友 CLI 节点。
                   </p>
                 </div>
               </div>
@@ -230,86 +706,101 @@ export const EngineQuotaView: React.FC = () => {
       </div>
 
       {/* Add Custom Generic CLI Modal */}
-      {addingCli && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
-          <form
-            onSubmit={handleCreateCli}
-            className="cw-glass w-full max-w-md rounded-2xl p-5 shadow-2xl text-xs"
+      {addingCli &&
+        createPortal(
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setAddingCli(false);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
           >
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-sm font-semibold">挂载第三方 / 自定义 CLI</h3>
-              <button type="button" onClick={() => setAddingCli(false)}>
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="mb-1 block text-[var(--cw-text-muted)]">引擎唯一 ID（小写英文）</label>
-                <input
-                  required
-                  value={newId}
-                  onChange={(e) => setNewId(e.target.value)}
-                  placeholder="opencode-cli"
-                  className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono"
-                />
+            <form
+              onSubmit={handleCreateCli}
+              className="cw-popover cw-modal-pop w-full max-w-md rounded-2xl p-5 text-xs shadow-2xl"
+            >
+              <div className="mb-4 flex items-center justify-between">
+                <h3 className="text-sm font-semibold">挂载第三方 / 自定义 CLI</h3>
+                <button
+                  type="button"
+                  onClick={() => setAddingCli(false)}
+                  className="rounded-lg p-1 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <div>
-                <label className="mb-1 block text-[var(--cw-text-muted)]">显示名称</label>
-                <input
-                  required
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="OpenCode / Qwen CLI"
-                  className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2"
-                />
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-[var(--cw-text-muted)]">
+                    引擎唯一 ID（小写英文）
+                  </label>
+                  <input
+                    required
+                    value={newId}
+                    onChange={(e) => setNewId(e.target.value)}
+                    placeholder="opencode-cli"
+                    className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono outline-none focus:border-[var(--cw-accent)]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[var(--cw-text-muted)]">显示名称</label>
+                  <input
+                    required
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="OpenCode / Qwen CLI"
+                    className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 outline-none focus:border-[var(--cw-accent)]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[var(--cw-text-muted)]">
+                    可执行命令或脚本路径
+                  </label>
+                  <input
+                    required
+                    value={newBin}
+                    onChange={(e) => setNewBin(e.target.value)}
+                    placeholder="opencode 或 /usr/local/bin/my-agent"
+                    className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono outline-none focus:border-[var(--cw-accent)]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[var(--cw-text-muted)]">默认模型标识</label>
+                  <input
+                    value={newModel}
+                    onChange={(e) => setNewModel(e.target.value)}
+                    className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono outline-none focus:border-[var(--cw-accent)]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[var(--cw-text-muted)]">
+                    命令行参数模板（支持 {'{{cwd}} {{model}} {{effort}} {{prompt}}'}）
+                  </label>
+                  <input
+                    value={newTemplate}
+                    onChange={(e) => setNewTemplate(e.target.value)}
+                    className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono outline-none focus:border-[var(--cw-accent)]"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-[var(--cw-text-muted)]">可执行命令或脚本路径</label>
-                <input
-                  required
-                  value={newBin}
-                  onChange={(e) => setNewBin(e.target.value)}
-                  placeholder="opencode 或 /usr/local/bin/my-agent"
-                  className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono"
-                />
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAddingCli(false)}
+                  className="rounded-xl px-3 py-1.5 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[var(--cw-text)] px-4 py-1.5 font-medium text-[var(--cw-bg)] hover:opacity-90"
+                >
+                  挂载并检测
+                </button>
               </div>
-              <div>
-                <label className="mb-1 block text-[var(--cw-text-muted)]">默认模型标识</label>
-                <input
-                  value={newModel}
-                  onChange={(e) => setNewModel(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[var(--cw-text-muted)]">
-                  命令行参数模板（支持 {'{{cwd}} {{model}} {{effort}} {{prompt}}'}）
-                </label>
-                <input
-                  value={newTemplate}
-                  onChange={(e) => setNewTemplate(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono"
-                />
-              </div>
-            </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setAddingCli(false)}
-                className="rounded-lg px-3 py-1.5 text-[var(--cw-text-muted)]"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="rounded-lg bg-blue-600 px-4 py-1.5 font-medium text-white hover:bg-blue-500"
-              >
-                挂载并检测
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            </form>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Cpu, FolderGit2, MessageSquare, Plus, Rocket, Search, Settings2, Sparkles } from 'lucide-react';
+import { ArrowLeft, Cpu, FolderGit2, MessageSquare, Moon, Plus, Rocket, Search, Settings2, Sparkles, Sun } from 'lucide-react';
 import { useCoveStore } from './store/useCoveStore';
 import { AmbientBackground } from './components/AmbientBackground';
 import { ChatWorkspace } from './components/ChatWorkspace';
@@ -17,6 +17,9 @@ import { SkillsView } from './components/SkillsView';
 export const App: React.FC = () => {
   const {
     theme,
+    toggleTheme,
+    surfaceStyle,
+    setSurfaceStyle,
     activeNav,
     setActiveNav,
     sessions,
@@ -96,7 +99,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="relative flex h-screen w-screen overflow-hidden text-[var(--cw-text)]">
-      <AmbientBackground theme={theme} />
+      <AmbientBackground theme={theme} surfaceStyle={surfaceStyle} />
       {isTauriDesktop && (
         <div
           data-tauri-drag-region
@@ -130,31 +133,65 @@ export const App: React.FC = () => {
             </div>
           )}
           {isSettingsTab && (
-            <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cw-bg)]">
               <div
                 data-tauri-drag-region
-                className="flex shrink-0 items-center justify-between border-b border-[var(--cw-border)] px-6 py-3"
+                className="flex shrink-0 items-center justify-between border-b border-[var(--cw-border)] bg-[var(--cw-bg)] px-6 py-3"
               >
                 <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--cw-text)]">
                   <Settings2 className="h-4 w-4 text-[var(--cw-text-muted)]" />
                   <span>设置</span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setActiveNav('chat')}
-                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>返回对话</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex items-center rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setSurfaceStyle('glass')}
+                      className={`rounded-full px-2.5 py-1 transition ${
+                        surfaceStyle === 'glass'
+                          ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
+                          : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
+                      }`}
+                    >
+                      玻璃拟态
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSurfaceStyle('minimal')}
+                      className={`rounded-full px-2.5 py-1 transition ${
+                        surfaceStyle === 'minimal'
+                          ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
+                          : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
+                      }`}
+                    >
+                      极简黑白灰
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    title={theme === 'dark' ? '切换浅色' : '切换暗色'}
+                    className="rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] p-1.5 text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                  >
+                    {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('chat')}
+                    className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>返回对话</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <aside className="w-48 shrink-0 space-y-1 border-r border-[var(--cw-border)] p-3">
                   {[
-                    { id: 'engines' as const, label: 'CLI 引擎', desc: '本机与算力节点', icon: <Cpu className="h-3.5 w-3.5" /> },
+                    { id: 'engines' as const, label: 'CLI 引擎', desc: '本机 CLI 与 API 分身', icon: <Cpu className="h-3.5 w-3.5" /> },
                     { id: 'skills' as const, label: '技能库', desc: 'SKILL.md 与规则', icon: <Sparkles className="h-3.5 w-3.5" /> },
-                    { id: 'delivery' as const, label: '交付配置', desc: 'PR 与门禁参数', icon: <Rocket className="h-3.5 w-3.5" /> },
+                    { id: 'delivery' as const, label: '交付配置', desc: '一键合并与门禁', icon: <Rocket className="h-3.5 w-3.5" /> },
                   ].map((tab) => (
                     <button
                       key={tab.id}
