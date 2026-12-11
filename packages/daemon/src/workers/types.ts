@@ -56,14 +56,3 @@ export interface WorkerNode {
   execute(spec: WorkerTaskSpec, hooks: WorkerTaskHooks): Promise<WorkerTaskResult>;
   cancel(runId: string): boolean;
 }
-
-/**
- * Protocol payload for V2 remote Worker Runners (home secondary PC / colleague machine)
- * registering over WebSocket `/ws/worker`.
- */
-export interface RemoteWorkerHandshake {
-  workerId: string;
-  name: string;
-  capabilities: EngineType[];
-  authToken?: string;
-}
