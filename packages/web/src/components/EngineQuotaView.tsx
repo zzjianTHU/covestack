@@ -19,6 +19,7 @@ import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
 import { EngineBrandIcon, resolveEngineVendor, type EngineVendorKey } from './ui/EngineBrandIcon';
 import { GlassSelect } from './ui/GlassSelect';
+import { InfoTooltip } from './ui/InfoTooltip';
 
 const BUILTIN_ENGINE_IDS = new Set(['claude', 'codex', 'gemini', 'catpaw', 'dsh', 'mock']);
 
@@ -539,16 +540,45 @@ export const EngineQuotaView: React.FC = () => {
                                 {keyHint}
                               </span>
                             )}
-                          </div>
 
-                          <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--cw-text-faint)]">
-                            {eng.binaryPath}
-                            {eng.version ? ` · ${eng.version}` : ''}
-                            {eng.defaultModel ? ` · ${eng.defaultModel}` : ''}
+                            <InfoTooltip
+                              label={`${eng.name} 引擎详情`}
+                              content={
+                                <div className="space-y-1">
+                                  {eng.healthMessage && (
+                                    <div className="text-[var(--cw-text)]">{eng.healthMessage}</div>
+                                  )}
+                                  {eng.binaryPath && (
+                                    <div>
+                                      <span className="text-[var(--cw-text-faint)]">路径：</span>
+                                      <span className="font-mono break-all text-[var(--cw-text)]">
+                                        {eng.binaryPath}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {eng.version && (
+                                    <div>
+                                      <span className="text-[var(--cw-text-faint)]">版本：</span>
+                                      <span className="font-mono text-[var(--cw-text)]">
+                                        {eng.version}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {eng.defaultModel && (
+                                    <div>
+                                      <span className="text-[var(--cw-text-faint)]">默认模型：</span>
+                                      <span className="font-mono text-[var(--cw-text)]">
+                                        {eng.defaultModel}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              }
+                            />
                           </div>
 
                           {caps && (
-                            <div className="mt-1.5 flex flex-wrap gap-1">
+                            <div className="mt-2 flex flex-wrap gap-1">
                               {caps.map((cap) => (
                                 <span
                                   key={cap}
@@ -624,12 +654,8 @@ export const EngineQuotaView: React.FC = () => {
                       )}
                     </div>
 
-                    <p className="mt-3 break-words text-[11.5px] text-[var(--cw-text-muted)]">
-                      {eng.healthMessage}
-                    </p>
-
                     {eng.fixHint && eng.healthStatus !== 'ok' && (
-                      <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-500">
+                      <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-500">
                         <Wrench className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                         <span>{eng.fixHint}</span>
                       </div>
@@ -670,14 +696,13 @@ export const EngineQuotaView: React.FC = () => {
                 >
                   <div className="flex items-center gap-2.5">
                     <Laptop className="h-4 w-4 text-emerald-500" />
-                    <div>
-                      <div className="flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
-                        {w.name}
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                      </div>
-                      <div className="text-[11px] text-[var(--cw-text-faint)]">
-                        支持：{w.capabilities.join(' · ')}
-                      </div>
+                    <div className="flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
+                      <span>{w.name}</span>
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                      <InfoTooltip
+                        label={`${w.name} 支持引擎`}
+                        content={<span>支持引擎：{w.capabilities.join(' · ')}</span>}
+                      />
                     </div>
                   </div>
                   <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-500">
@@ -686,16 +711,20 @@ export const EngineQuotaView: React.FC = () => {
                 </div>
               ))}
 
-              <div className="flex items-start gap-2.5 rounded-xl border border-dashed border-[var(--cw-border-strong)] p-3 text-[11.5px] text-[var(--cw-text-muted)]">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--cw-accent)]" />
-                <div>
-                  <div className="font-medium text-[var(--cw-text)]">
-                    24×7 服务器与远程好友节点（Phase 2 / 3b）
-                  </div>
-                  <p className="mt-0.5 text-[11px] text-[var(--cw-text-faint)]">
-                    后续通过无状态出站 WSS Relay，即可零 Tailscale 接入 24×7 常驻 PMO 主机与沙箱隔离的好友 CLI 节点。
-                  </p>
+              <div className="flex items-center justify-between gap-2.5 rounded-xl border border-dashed border-[var(--cw-border-strong)] p-3 text-[11.5px] text-[var(--cw-text-muted)]">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--cw-accent)]" />
+                  <span className="font-medium text-[var(--cw-text)]">
+                    24×7 服务器与远程好友节点
+                  </span>
+                  <InfoTooltip
+                    label="远程算力节点说明"
+                    content="后续通过无状态出站 WSS Relay，即可零 Tailscale 接入 24×7 常驻 PMO 主机与沙箱隔离的好友 CLI 节点。"
+                  />
                 </div>
+                <span className="shrink-0 rounded-full bg-[var(--cw-card-soft)] px-2 py-0.5 text-[10px] text-[var(--cw-text-faint)]">
+                  Phase 2 / 3b
+                </span>
               </div>
             </div>
           </div>

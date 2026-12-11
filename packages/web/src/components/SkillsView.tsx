@@ -3,6 +3,7 @@ import { FileCode2, FolderOpen, Globe, RefreshCw, Search, ShieldCheck, Sparkles,
 import type { ProjectRuleFile, SkillDescriptor, SkillTier } from '@coveworker/shared';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
+import { InfoTooltip } from './ui/InfoTooltip';
 
 export const SkillsView: React.FC = () => {
   const {
@@ -244,14 +245,14 @@ export const SkillsView: React.FC = () => {
               {[
                 {
                   key: 'base',
-                  title: '全局基础 Skills（默认所有 Genie 自动拥有）',
+                  title: '全局基础 Skills',
                   subtitle: '如 Tabbit 浏览器、桌面 Computer Use、Subagent 协同等通用能力，全员默认注入无需逐个勾选',
                   items: baseFilteredSkills,
                   isBaseSection: true,
                 },
                 {
                   key: 'specialized',
-                  title: '特殊专才 Skills（按 Genie 单独选配）',
+                  title: '特殊专才 Skills',
                   subtitle: '面向特定岗位或专项工作流的技能，请在「Genies」工牌中按需绑定或聊天时 /点名触发',
                   items: specializedFilteredSkills,
                   isBaseSection: false,
@@ -260,23 +261,19 @@ export const SkillsView: React.FC = () => {
                 .filter((section) => section.items.length > 0)
                 .map((section) => (
                   <section key={section.key} className="space-y-3">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        {section.isBaseSection ? (
-                          <Globe className="h-4 w-4 text-emerald-400" />
-                        ) : (
-                          <Sparkles className="h-4 w-4 text-amber-400" />
-                        )}
-                        <h2 className="text-xs font-semibold text-[var(--cw-text)]">
-                          {section.title}
-                        </h2>
-                        <span className="rounded-full bg-[var(--cw-surface-strong)] px-2 py-0.5 text-[10.5px] text-[var(--cw-text-muted)]">
-                          {section.items.length}
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-[var(--cw-text-faint)]">
-                        {section.subtitle}
+                    <div className="flex items-center gap-2">
+                      {section.isBaseSection ? (
+                        <Globe className="h-4 w-4 text-emerald-400" />
+                      ) : (
+                        <Sparkles className="h-4 w-4 text-amber-400" />
+                      )}
+                      <h2 className="text-xs font-semibold text-[var(--cw-text)]">
+                        {section.title}
+                      </h2>
+                      <span className="rounded-full bg-[var(--cw-surface-strong)] px-2 py-0.5 text-[10.5px] text-[var(--cw-text-muted)]">
+                        {section.items.length}
                       </span>
+                      <InfoTooltip content={section.subtitle} />
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

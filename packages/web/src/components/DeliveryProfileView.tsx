@@ -27,6 +27,7 @@ import {
 import type { DeliveryDiagnostics, DeliveryProfile, RemoteChannelId } from '@coveworker/shared';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
+import { InfoTooltip } from './ui/InfoTooltip';
 
 const STAGE_LABEL: Record<string, { label: string; cls: string }> = {
   db_guard: { label: 'DB 安全扫描', cls: 'bg-blue-500/15 text-blue-500' },
@@ -540,13 +541,11 @@ export const DeliveryProfileView: React.FC = () => {
             >
               <div className="flex items-center gap-2.5">
                 <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                <div>
+                <div className="flex items-center gap-1.5">
                   <span className="text-[13px] font-semibold text-[var(--cw-text)]">
                     自动保护与合并清理
                   </span>
-                  <span className="ml-2 text-xs text-[var(--cw-text-faint)]">
-                    一键开关：DB 拦截 · 分支清理 · 自动编译验证
-                  </span>
+                  <InfoTooltip content="一键开关：DB 拦截 · 分支清理 · 自动编译验证" />
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2 text-[11px] text-[var(--cw-text-muted)]">
@@ -641,13 +640,11 @@ export const DeliveryProfileView: React.FC = () => {
             >
               <div className="flex items-center gap-2.5">
                 <SlidersHorizontal className="h-4 w-4 text-[var(--cw-text-muted)]" />
-                <div>
+                <div className="flex items-center gap-1.5">
                   <span className="text-[13px] font-semibold text-[var(--cw-text)]">
                     高级选项
                   </span>
-                  <span className="ml-2 text-xs text-[var(--cw-text-faint)]">
-                    GitHub 仓库、审查轮次、自定义部署命令与健康检查 URL
-                  </span>
+                  <InfoTooltip content="GitHub 仓库、审查轮次、自定义部署命令与健康检查 URL" />
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2 text-[11px] text-[var(--cw-text-muted)]">
@@ -810,13 +807,11 @@ export const DeliveryProfileView: React.FC = () => {
             >
               <div className="flex items-center gap-2.5">
                 <BellRing className="h-4 w-4 text-amber-500" />
-                <div>
+                <div className="flex items-center gap-1.5">
                   <span className="text-[13px] font-semibold text-[var(--cw-text)]">
                     手机双向拍板提醒（可选）
                   </span>
-                  <span className="ml-2 text-xs text-[var(--cw-text-faint)]">
-                    触发 DB 拦截 / 需求定版时推卡片到 Telegram 或飞书
-                  </span>
+                  <InfoTooltip content="触发 DB 拦截 / 需求定版时推卡片到 Telegram 或飞书" />
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2 text-[11px] text-[var(--cw-text-muted)]">

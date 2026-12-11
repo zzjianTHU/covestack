@@ -1501,17 +1501,14 @@ export const Sidebar: React.FC = () => {
                 : 'engines'
             )
           }
-          className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs transition ${
+          className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs transition ${
             activeNav === 'skills' || activeNav === 'engines' || activeNav === 'delivery'
               ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)] shadow-sm'
               : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
           }`}
         >
-          <span className="flex items-center gap-2">
-            <Settings2 className="h-3.5 w-3.5" />
-            <span>设置</span>
-          </span>
-          <span className="text-[10px] opacity-65">引擎 · 技能 · 交付</span>
+          <Settings2 className="h-3.5 w-3.5" />
+          <span>设置</span>
         </button>
       </div>
 

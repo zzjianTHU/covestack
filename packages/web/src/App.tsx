@@ -201,25 +201,22 @@ export const App: React.FC = () => {
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <aside className="w-48 shrink-0 space-y-1 border-r border-[var(--cw-border)] p-3">
                   {[
-                    { id: 'engines' as const, label: 'CLI 引擎', desc: '本机 CLI 与 API 分身', icon: <Cpu className="h-3.5 w-3.5" /> },
-                    { id: 'skills' as const, label: '技能库', desc: 'SKILL.md 与规则', icon: <Sparkles className="h-3.5 w-3.5" /> },
-                    { id: 'delivery' as const, label: '交付配置', desc: '一键合并与门禁', icon: <Rocket className="h-3.5 w-3.5" /> },
+                    { id: 'engines' as const, label: 'CLI 引擎', icon: <Cpu className="h-3.5 w-3.5" /> },
+                    { id: 'skills' as const, label: '技能库', icon: <Sparkles className="h-3.5 w-3.5" /> },
+                    { id: 'delivery' as const, label: '交付配置', icon: <Rocket className="h-3.5 w-3.5" /> },
                   ].map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveNav(tab.id)}
-                      className={`flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition ${
                         activeNav === tab.id
                           ? 'bg-[var(--cw-active-pill)] text-[var(--cw-active-pill-text)] shadow-sm'
                           : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
                       }`}
                     >
-                      <span className="mt-0.5 shrink-0">{tab.icon}</span>
-                      <span className="min-w-0">
-                        <div className="text-xs font-medium">{tab.label}</div>
-                        <div className="mt-0.5 text-[10px] opacity-65">{tab.desc}</div>
-                      </span>
+                      <span className="shrink-0">{tab.icon}</span>
+                      <span className="min-w-0 truncate text-xs font-medium">{tab.label}</span>
                     </button>
                   ))}
                 </aside>
