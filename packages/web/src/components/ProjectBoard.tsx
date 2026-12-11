@@ -443,16 +443,8 @@ export const ProjectBoard: React.FC = () => {
       {/* Header & First Principles Card */}
       <div className="shrink-0 border-b border-[var(--cw-border)] px-6 py-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-base font-semibold tracking-tight">项目看板</h1>
-              <span className="rounded-full bg-blue-500/15 px-2 py-0.5 text-[10.5px] font-medium text-blue-400">
-                {project?.name}
-              </span>
-            </div>
-            <p className="mt-0.5 text-xs text-[var(--cw-text-muted)]">
-              运行态与实时信息流由 Daemon 心跳自动驱动，支持按「时间轴」「阶段」与「依赖拓扑」三视角巡检
-            </p>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-base font-semibold tracking-tight">项目看板</h1>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {/* Triple View Switcher */}

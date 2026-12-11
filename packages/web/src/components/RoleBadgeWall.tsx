@@ -42,14 +42,9 @@ export const RoleBadgeWall: React.FC = () => {
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--cw-border)] bg-[var(--cw-bg)] px-7 py-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">Genies</h1>
-            <span className="text-xs text-[var(--cw-text-muted)]">{roles.length} 位</span>
-          </div>
-          <p className="mt-0.5 text-xs text-[var(--cw-text-faint)]">
-            点击任意 Genie 工牌可实时调整底层 CLI、模型、权限护栏、Skills 与降级链
-          </p>
+        <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
+          <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">Genies</h1>
+          <span className="text-xs text-[var(--cw-text-muted)]">{roles.length} 位</span>
         </div>
         <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
           <button

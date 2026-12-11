@@ -337,9 +337,6 @@ export const DeliveryProfileView: React.FC = () => {
             <Rocket className="h-4 w-4 text-[var(--cw-accent)]" />
             <span>交付迭代方式与门禁配置</span>
           </h1>
-          <p className="mt-0.5 text-xs text-[var(--cw-text-muted)]">
-            点选交付档位即可生效；高危 DB 拦截、Worktree 清理、自动编译验证 (@auto) 与仓库高级选项按需展开
-          </p>
         </div>
 
         <button

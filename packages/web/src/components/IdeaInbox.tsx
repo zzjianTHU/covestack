@@ -58,15 +58,10 @@ export const IdeaInbox: React.FC = () => {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--cw-border)] px-7 py-4">
-        <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight">
-            <Lightbulb className="h-4 w-4 text-amber-400" />
-            灵感表
-          </h1>
-          <p className="text-xs text-[var(--cw-text-muted)]">
-            随时记录修改意见、交互建议或突发灵感，不打断当前开发节奏；由 PMO 结合第一性原理择机排期
-          </p>
-        </div>
+        <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight">
+          <Lightbulb className="h-4 w-4 text-amber-400" />
+          灵感表
+        </h1>
 
         <button
           disabled={triaging || inboxCount === 0}

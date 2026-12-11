@@ -298,9 +298,6 @@ export const EngineQuotaView: React.FC = () => {
           <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">
             CLI 引擎与算力节点
           </h1>
-          <p className="mt-0.5 text-xs text-[var(--cw-text-muted)]">
-            统一编排原生 CLI（无平台自研 Harness）；API Key 会自动隔离写入专属 CLI Profile 目录，不覆盖本机全局登录态
-          </p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 whitespace-nowrap">
@@ -492,7 +489,7 @@ export const EngineQuotaView: React.FC = () => {
               return (
                 <div
                   key={eng.id}
-                  className="cw-glass group flex flex-col justify-between rounded-2xl p-4 text-xs transition hover:border-[var(--cw-border-strong)]"
+                  className="cw-glass group flex min-w-0 flex-col justify-between rounded-2xl p-4 text-xs transition hover:border-[var(--cw-border-strong)]"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2.5">
@@ -627,7 +624,7 @@ export const EngineQuotaView: React.FC = () => {
                       )}
                     </div>
 
-                    <p className="mt-3 text-[11.5px] text-[var(--cw-text-muted)]">
+                    <p className="mt-3 break-words text-[11.5px] text-[var(--cw-text-muted)]">
                       {eng.healthMessage}
                     </p>
 

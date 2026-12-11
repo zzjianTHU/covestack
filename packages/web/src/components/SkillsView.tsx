@@ -104,14 +104,9 @@ export const SkillsView: React.FC = () => {
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--cw-border)] bg-[var(--cw-bg)] px-8 py-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2">
-            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">技能库</h1>
-            <span className="text-xs text-[var(--cw-text-faint)]">{skills.length} 项</span>
-          </div>
-          <p className="mt-0.5 text-xs leading-relaxed text-[var(--cw-text-muted)]">
-            自动扫描 ~/.agents / ~/.codex / ~/.claude / ~/.gemini 与项目本地目录（按需渐进注入）
-          </p>
+        <div className="flex min-w-0 flex-1 items-baseline gap-2">
+          <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">技能库</h1>
+          <span className="text-xs text-[var(--cw-text-faint)]">{skills.length} 项</span>
         </div>
         <button
           type="button"

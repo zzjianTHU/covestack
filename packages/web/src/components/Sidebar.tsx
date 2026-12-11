@@ -38,7 +38,6 @@ export const Sidebar: React.FC = () => {
     activeNav,
     setActiveNav,
     daemonOnline,
-    quotas,
     workers,
     projects,
     activeProjectId,
@@ -161,7 +160,6 @@ export const Sidebar: React.FC = () => {
     doneGoals.length + pmoArchivedShifts.length + archivedNonPmoSessions.length;
 
   const activeWorkerCount = workers.reduce((sum, w) => sum + w.activeRunCount, 0);
-  const visibleQuotas = quotas.filter((q) => q.engineType !== 'mock').slice(0, 3);
   const activeScratchSessions = scratchSessions.filter((s) => !s.archived && s.mode !== 'side_ask');
   const archivedScratchSessions = scratchSessions.filter((s) => s.archived && s.mode !== 'side_ask');
 
@@ -1465,7 +1463,7 @@ export const Sidebar: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom-Left Compact Daemon & Engine Status Card */}
+      {/* Bottom-Left Compact Daemon Status Card */}
       <div
         onClick={() => setActiveNav('engines')}
         title="查看本机 CLI 引擎状态"
@@ -1487,32 +1485,6 @@ export const Sidebar: React.FC = () => {
             <span>{activeWorkerCount > 0 ? `协同 ${activeWorkerCount}` : '待命'}</span>
           </span>
         </div>
-
-        {visibleQuotas.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px]">
-            {visibleQuotas.map((q) => {
-              const dot =
-                q.status === 'ok'
-                  ? 'bg-emerald-400'
-                  : q.status === 'rate_limited'
-                    ? 'bg-amber-400'
-                    : q.status === 'broken'
-                      ? 'bg-rose-400'
-                      : 'bg-slate-400/50';
-              return (
-                <span
-                  key={q.engineId}
-                  className={`inline-flex items-center gap-1 ${
-                    q.status === 'rate_limited' ? 'text-amber-500' : ''
-                  }`}
-                >
-                  <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
-                  <span>{q.engineName.split(' ')[0]}</span>
-                </span>
-              );
-            })}
-          </div>
-        )}
       </div>
 
       {/* Bottom-Left Auto-Update Trigger */}
