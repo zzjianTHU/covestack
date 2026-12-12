@@ -113,6 +113,9 @@ export async function checkAllEngines(
   `);
 
   for (const engine of engines) {
+    if (engine.envVars?.COVE_REMOTE_WORKER_ID || engine.binaryPath.startsWith('remote://')) {
+      continue;
+    }
     const adapter = getCliAdapter(engine.type);
     const res = await adapter.checkHealth(engine);
     const stillLimited = engine.cooldownUntil && engine.cooldownUntil > now && res.status === 'ok';

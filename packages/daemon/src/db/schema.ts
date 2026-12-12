@@ -370,6 +370,22 @@ CREATE TABLE IF NOT EXISTS peer_usage_logs (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS peer_workers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'relay',
+  trust_tier TEXT NOT NULL DEFAULT 'friend',
+  relay_url TEXT NOT NULL DEFAULT '',
+  relay_secret TEXT NOT NULL DEFAULT '',
+  direct_url TEXT NOT NULL DEFAULT '',
+  room_id TEXT NOT NULL DEFAULT '',
+  peer_pubkey TEXT,
+  device_token TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  last_seen_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_project ON goals(project_id);
 CREATE INDEX IF NOT EXISTS idx_goal_deps_project ON goal_dependencies(project_id);
 CREATE INDEX IF NOT EXISTS idx_ideas_project ON ideas(project_id);

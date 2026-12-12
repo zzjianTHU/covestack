@@ -127,10 +127,13 @@ import { loadRelayConfigFromDb, RelayBridgeClient } from '../relay/bridge-client
 import { createDeviceAuthzMiddleware, registerRelayRoutes } from '../relay/http-routes.js';
 import { loadOrCreateNodeIdentity, type NodeIdentity } from '../relay/identity.js';
 import { PairingManager } from '../relay/pairing.js';
+import { RemoteExecutorHost } from '../relay/remote-executor.js';
+import type { PeerToHostFrame } from '../relay/remote-protocol.js';
 import { readDiscoveredSkillFile, scanSkills } from '../skills/scanner.js';
 import { AppAutoUpdater } from '../updater/auto-updater.js';
 import { LocalWorkerNode } from '../workers/local-worker.js';
 import { WorkerRegistry } from '../workers/registry.js';
+import { PeerWorkerManager } from '../workers/relay-worker.js';
 import {
   archiveAndRemoveWorktree,
   createWorktree,
@@ -151,6 +154,8 @@ export interface DaemonRuntime {
   hostIdentity: NodeIdentity;
   pairingManager: PairingManager;
   relayBridge: RelayBridgeClient;
+  remoteExecutor: RemoteExecutorHost;
+  peerWorkerManager: PeerWorkerManager;
   progressCircuit: ProgressCircuitBreaker;
   contextManager: ContextManager;
   quotaTracker: QuotaTracker;
@@ -268,20 +273,40 @@ export function createDaemonRuntime(options: {
 
   const app = express();
   const server = http.createServer(app);
-  const wss = new WebSocketServer({
-    server,
-    path: '/ws',
-    verifyClient: (info: { req: http.IncomingMessage }) =>
-      Boolean(resolveWsRequestActor(info.req, db)),
-  });
+  const wss = new WebSocketServer({ noServer: true });
+  const peerWss = new WebSocketServer({ noServer: true });
 
-  wss.on('connection', (ws, req) => {
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = (req.url || '/').split('?')[0];
     const actor = resolveWsRequestActor(req, db);
-    if (actor) {
-      wsActors.set(ws, actor);
+    if (pathname === '/ws') {
+      if (!actor) {
+        socket.on('error', () => socket.destroy());
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wsActors.set(ws, actor);
+        wss.emit('connection', ws, req);
+      });
+      return;
     }
+    if (pathname === '/ws/peer') {
+      if (actor?.kind !== 'device') {
+        socket.on('error', () => socket.destroy());
+        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      peerWss.handleUpgrade(req, socket, head, (ws) => {
+        wsActors.set(ws, actor);
+        peerWss.emit('connection', ws, req);
+      });
+      return;
+    }
+    socket.destroy();
   });
 
+  let remoteExecutorRef: RemoteExecutorHost | undefined;
   disconnectLocalDevice = (deviceId: string | '*') => {
     for (const client of wss.clients) {
       const actor = wsActors.get(client);
@@ -292,6 +317,16 @@ export function createDaemonRuntime(options: {
         client.close(4001, 'Device revoked');
       }
     }
+    for (const client of peerWss.clients) {
+      const actor = wsActors.get(client);
+      if (
+        actor?.kind === 'device' &&
+        (deviceId === '*' || actor.device.id === deviceId)
+      ) {
+        client.close(4001, 'Device revoked');
+      }
+    }
+    remoteExecutorRef?.stopJobsForDevice(deviceId);
   };
 
   const canSocketReceive = (ws: WebSocket, event: ServerWsEvent): boolean => {
@@ -386,6 +421,45 @@ export function createDaemonRuntime(options: {
     const addr = server.address();
     return addr && typeof addr === 'object' ? addr.port : options.paths.port;
   });
+
+  const remoteExecutor = new RemoteExecutorHost(db, options.paths.dataDir, hostIdentity, broadcast);
+  remoteExecutorRef = remoteExecutor;
+  relayBridge.setRemoteExecutor(remoteExecutor);
+
+  peerWss.on('connection', (ws, req) => {
+    const actor = resolveWsRequestActor(req, db);
+    if (actor?.kind !== 'device') {
+      ws.close(4001, 'Unauthorized peer');
+      return;
+    }
+    wsActors.set(ws, actor);
+    const directPeerId = `direct-${actor.device.id}-${randomUUID().slice(0, 6)}`;
+    ws.on('message', (data) => {
+      try {
+        const frame = JSON.parse(data.toString()) as PeerToHostFrame;
+        void remoteExecutor.handlePeerFrame(directPeerId, actor.device, frame, (_pid, reply) => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify(reply));
+          }
+        });
+      } catch {
+        // ignore malformed peer frame
+      }
+    });
+  });
+
+  const peerWorkerManager = new PeerWorkerManager(
+    db,
+    hostIdentity,
+    workerRegistry,
+    pmo.runTokens,
+    pmo.getWriteLock().getLeaseManager(),
+    () => {
+      const addr = server.address();
+      return addr && typeof addr === 'object' ? addr.port : options.paths.port;
+    },
+    broadcast
+  );
   heartbeatWatchdog.setOnRunStalled((run) => {
     pmo.handleRunStalled(run);
   });
@@ -504,8 +578,16 @@ export function createDaemonRuntime(options: {
     res.json(autoUpdater.updateConfig(parsed.data));
   });
 
-  // Relay, Pairing & Project Membership
-  registerRelayRoutes({ app, db, hostIdentity, pairingManager, relayBridge });
+  // Relay, Pairing, Remote CLI & Project Membership
+  registerRelayRoutes({
+    app,
+    db,
+    hostIdentity,
+    pairingManager,
+    relayBridge,
+    remoteExecutor,
+    peerWorkerManager,
+  });
 
   // Projects
   app.get('/api/projects', (req, res) => {
@@ -2841,6 +2923,7 @@ export function createDaemonRuntime(options: {
   autoUpdater.start();
   if (!options.disableRelayAutoStart) {
     relayBridge.start();
+    peerWorkerManager.start();
   }
   const initialHealthCheckPromise = options.skipInitialHealthCheck
     ? Promise.resolve()
@@ -2864,6 +2947,8 @@ export function createDaemonRuntime(options: {
     hostIdentity,
     pairingManager,
     relayBridge,
+    remoteExecutor,
+    peerWorkerManager,
     progressCircuit,
     contextManager,
     quotaTracker,
@@ -2875,6 +2960,8 @@ export function createDaemonRuntime(options: {
     remoteChannels,
     autoUpdater,
     close: async () => {
+      peerWorkerManager.stopAll();
+      remoteExecutor.stopAllJobs();
       relayBridge?.stop();
       pmo.dispose();
       pmo.markGracefulShutdownInterruptedRuns();
@@ -2885,7 +2972,11 @@ export function createDaemonRuntime(options: {
       for (const client of wss.clients) {
         client.terminate();
       }
+      for (const client of peerWss.clients) {
+        client.terminate();
+      }
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => peerWss.close(() => resolve()));
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections?.();

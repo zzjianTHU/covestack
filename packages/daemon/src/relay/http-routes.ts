@@ -1,12 +1,16 @@
 import type { Express, NextFunction, Response } from 'express';
 import {
+  ConnectPeerWorkerSchema,
   CreatePairingTicketSchema,
   type ProjectMemberRole,
   ResolvePairingClaimSchema,
   RevokeDeviceSchema,
   SubmitPairingClaimSchema,
+  UpdateCliSharePolicySchema,
   UpdateRelayConfigSchema,
 } from '@coveworker/shared';
+import type { PeerWorkerManager } from '../workers/relay-worker.js';
+import type { RemoteExecutorHost } from './remote-executor.js';
 import type { AuthedRequest } from '../api/local-access.js';
 import type { DbHandle } from '../db/database.js';
 import {
@@ -238,8 +242,18 @@ export function registerRelayRoutes(options: {
   hostIdentity: NodeIdentity;
   pairingManager: PairingManager;
   relayBridge: RelayBridgeClient;
+  remoteExecutor?: RemoteExecutorHost;
+  peerWorkerManager?: PeerWorkerManager;
 }): void {
-  const { app, db, hostIdentity, pairingManager, relayBridge } = options;
+  const {
+    app,
+    db,
+    hostIdentity,
+    pairingManager,
+    relayBridge,
+    remoteExecutor,
+    peerWorkerManager,
+  } = options;
 
   app.get('/api/relay/status', (_req, res) => {
     const { config } = loadRelayConfigFromDb(db);
@@ -314,5 +328,50 @@ export function registerRelayRoutes(options: {
 
   app.get('/api/projects/:id/members', (req, res) => {
     res.json(listProjectMembers(db, req.params.id));
+  });
+
+  app.get('/api/relay/share-policy', (_req, res) => {
+    res.json(remoteExecutor?.getSharePolicy() ?? null);
+  });
+
+  app.patch('/api/relay/share-policy', (req, res) => {
+    if (!remoteExecutor) return res.status(501).json({ error: 'Remote executor unavailable' });
+    const parsed = UpdateCliSharePolicySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return sendZodErr(res, parsed.error);
+    res.json(remoteExecutor.updateSharePolicy(parsed.data));
+  });
+
+  app.get('/api/relay/hosted-jobs', (_req, res) => {
+    res.json(remoteExecutor?.listHostedJobs() ?? []);
+  });
+
+  app.post('/api/relay/hosted-jobs/:runId/stop', (req, res) => {
+    if (!remoteExecutor) return res.status(501).json({ error: 'Remote executor unavailable' });
+    const stopped = remoteExecutor.stopHostedJob(req.params.runId);
+    if (!stopped) return res.status(404).json({ error: 'Hosted job not found or not running' });
+    res.json({ ok: true, runId: req.params.runId });
+  });
+
+  app.get('/api/relay/peer-workers', (_req, res) => {
+    res.json(peerWorkerManager?.listPeers() ?? []);
+  });
+
+  app.post('/api/relay/peer-workers/connect', async (req, res) => {
+    if (!peerWorkerManager) return res.status(501).json({ error: 'Peer worker manager unavailable' });
+    const parsed = ConnectPeerWorkerSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return sendZodErr(res, parsed.error);
+    try {
+      const conn = await peerWorkerManager.connectPeer(parsed.data);
+      res.status(201).json(conn);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Connect peer failed' });
+    }
+  });
+
+  app.delete('/api/relay/peer-workers/:id', (req, res) => {
+    if (!peerWorkerManager) return res.status(501).json({ error: 'Peer worker manager unavailable' });
+    const ok = peerWorkerManager.removePeer(req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Peer worker not found' });
+    res.json({ ok: true, id: req.params.id });
   });
 }

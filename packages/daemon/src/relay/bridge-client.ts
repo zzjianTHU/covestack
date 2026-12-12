@@ -15,6 +15,8 @@ import {
 } from './authz.js';
 import type { NodeIdentity } from './identity.js';
 import type { PairingManager } from './pairing.js';
+import type { RemoteExecutorHost } from './remote-executor.js';
+import type { PeerToHostFrame } from './remote-protocol.js';
 import { RelayWssTransport, type RelayTransportStatus } from './transport.js';
 
 export const INTERNAL_BRIDGE_NONCE_HEADER = 'x-cove-bridge-nonce';
@@ -58,10 +60,17 @@ interface BridgePairClaimFrame {
   githubUsername?: string;
 }
 
+interface BridgePeerExecFrame {
+  kind: 'peer:frame';
+  token: string;
+  frame: PeerToHostFrame;
+}
+
 type IncomingRelayFrame =
   | BridgeHttpRequestFrame
   | BridgeWsSubscribeFrame
   | BridgePairClaimFrame
+  | BridgePeerExecFrame
   | { kind: 'ping'; id?: string };
 
 function extractEventProjectId(event: ServerWsEvent): string | null {
@@ -196,6 +205,7 @@ export class RelayBridgeClient {
   private readonly peers = new Set<string>();
   private readonly subscribers = new Map<string, SubscribedPeer>();
   private localPortResolver: () => number = () => 4310;
+  private remoteExecutor: RemoteExecutorHost | null = null;
 
   constructor(
     private readonly db: DbHandle,
@@ -207,6 +217,10 @@ export class RelayBridgeClient {
 
   setLocalPortResolver(resolver: () => number): void {
     this.localPortResolver = resolver;
+  }
+
+  setRemoteExecutor(executor: RemoteExecutorHost): void {
+    this.remoteExecutor = executor;
   }
 
   getStatus(): RelayRuntimeStatus {
@@ -366,6 +380,36 @@ export class RelayBridgeClient {
 
     if (frame.kind === 'ping') {
       this.transport?.sendToPeer(fromPeerId, { kind: 'pong', id: frame.id });
+      return;
+    }
+
+    if (frame.kind === 'peer:frame') {
+      if (!this.remoteExecutor || !frame.frame || !frame.token) return;
+      const device = resolveDeviceFromBearer(this.db, frame.token);
+      if (!device) {
+        const innerRunId =
+          frame.frame && 'runId' in frame.frame ? frame.frame.runId : '';
+        this.transport?.sendToPeer(fromPeerId, {
+          kind: 'peer:frame',
+          frame: {
+            kind: 'job:error',
+            runId: innerRunId,
+            error: 'Unauthorized or revoked peer device token',
+          },
+        });
+        return;
+      }
+      await this.remoteExecutor.handlePeerFrame(
+        fromPeerId,
+        device,
+        frame.frame,
+        (targetPeerId, replyFrame) => {
+          this.transport?.sendToPeer(targetPeerId, {
+            kind: 'peer:frame',
+            frame: replyFrame,
+          });
+        }
+      );
       return;
     }
 

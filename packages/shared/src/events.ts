@@ -6,11 +6,13 @@ import type {
   Goal,
   Idea,
   LoopJob,
+  PeerWorkerConnection,
   PendingPairingRequest,
   PlanItem,
   QuotaWindowSummary,
   RelayRuntimeStatus,
   RemoteChannelConfig,
+  RemoteHostedJobInfo,
   Role,
   Session,
   TaskRun,
@@ -169,5 +171,25 @@ export type ServerWsEvent =
       type: 'device:updated';
       payload: {
         devices: TrustedDeviceInfo[];
+      };
+    }
+  | {
+      type: 'remote_job:updated';
+      payload: {
+        job: RemoteHostedJobInfo;
+      };
+    }
+  | {
+      type: 'remote_job:delta';
+      payload: {
+        runId: string;
+        delta?: string;
+        trace?: TraceStep;
+      };
+    }
+  | {
+      type: 'peer_workers:updated';
+      payload: {
+        peers: PeerWorkerConnection[];
       };
     };

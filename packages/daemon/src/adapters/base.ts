@@ -155,9 +155,23 @@ export interface SpawnStreamingOptions {
 /** Shared line-buffered child process runner for all headless CLI adapters. */
 export function spawnLineBuffered(opts: SpawnStreamingOptions): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(opts.binary, opts.args, {
+    const sandboxProfile = opts.extraEnv?.COVE_SANDBOX_PROFILE_PATH;
+    const childEnvVars = opts.extraEnv ? { ...opts.extraEnv } : undefined;
+    if (childEnvVars) {
+      delete childEnvVars.COVE_SANDBOX_PROFILE_PATH;
+    }
+    const useDarwinSandbox =
+      process.platform === 'darwin' &&
+      Boolean(sandboxProfile) &&
+      fs.existsSync('/usr/bin/sandbox-exec');
+    const command = useDarwinSandbox ? '/usr/bin/sandbox-exec' : opts.binary;
+    const commandArgs = useDarwinSandbox
+      ? ['-f', sandboxProfile as string, opts.binary, ...opts.args]
+      : opts.args;
+
+    const child = spawn(command, commandArgs, {
       cwd: opts.cwd,
-      env: buildEnrichedEnv(opts.extraEnv),
+      env: buildEnrichedEnv(childEnvVars),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 

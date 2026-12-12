@@ -67,6 +67,8 @@ export function buildCodexExecArgs(
       ? 'read-only'
       : 'workspace-write';
 
+  const outerSandboxed = Boolean(options.engine.envVars?.COVE_SANDBOX_PROFILE_PATH);
+
   const args: string[] = isResume
     ? [
         'exec',
@@ -75,16 +77,18 @@ export function buildCodexExecArgs(
         '--skip-git-repo-check',
         '-c',
         'notify=[]',
-        '-c',
-        `sandbox_mode="${sandboxMode}"`,
+        ...(outerSandboxed
+          ? ['--dangerously-bypass-approvals-and-sandbox']
+          : ['-c', `sandbox_mode="${sandboxMode}"`]),
       ]
     : [
         'exec',
         '--json',
         '--cd',
         options.cwd,
-        '--sandbox',
-        sandboxMode,
+        ...(outerSandboxed
+          ? ['--dangerously-bypass-approvals-and-sandbox']
+          : ['--sandbox', sandboxMode]),
         '--skip-git-repo-check',
         '-c',
         'notify=[]',

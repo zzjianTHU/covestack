@@ -474,3 +474,26 @@ export const ResolvePairingClaimSchema = z.object({
 export const RevokeDeviceSchema = z.object({
   reason: z.string().max(240).optional(),
 });
+
+export const RemoteTrustTierSchema = z.enum(['self_24x7', 'friend']);
+
+export const UpdateCliSharePolicySchema = z.object({
+  enabled: z.boolean().optional(),
+  trustTier: RemoteTrustTierSchema.optional(),
+  sharedEngineIds: z.array(z.string().min(1)).optional(),
+  maxConcurrentJobs: z.number().int().min(1).max(16).optional(),
+  defaultDailyRunLimit: z.number().int().min(1).max(100_000).optional(),
+  defaultDailyTokenLimit: z.number().int().min(1000).max(100_000_000).optional(),
+});
+
+export const ConnectPeerWorkerSchema = z.object({
+  name: z.string().min(1).max(80).default('远程 CLI 节点'),
+  pairUrl: z.string().optional(),
+  mode: TransportModeSchema.default('relay'),
+  trustTier: RemoteTrustTierSchema.default('friend'),
+  relayUrl: z.string().max(500).optional(),
+  relaySecret: z.string().max(500).optional(),
+  directUrl: z.string().max(500).optional(),
+  roomId: z.string().max(120).optional(),
+  deviceToken: z.string().min(1).optional(),
+});

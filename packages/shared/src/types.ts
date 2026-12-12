@@ -761,3 +761,60 @@ export interface ProgressCircuitState {
   reason: string | null;
   updatedAt: number;
 }
+
+export type RemoteTrustTier = 'self_24x7' | 'friend';
+
+export interface SharedCliOffer {
+  engineId: string;
+  name: string;
+  type: EngineType;
+  defaultModel: string;
+  availableModels: string[];
+  availableEfforts: string[];
+  sandboxSupported: boolean;
+  sandboxReason?: string;
+}
+
+export interface CliSharePolicy {
+  enabled: boolean;
+  trustTier: RemoteTrustTier;
+  sharedEngineIds: string[];
+  maxConcurrentJobs: number;
+  defaultDailyRunLimit: number;
+  defaultDailyTokenLimit: number;
+  updatedAt: number;
+}
+
+export interface PeerWorkerConnection {
+  id: string;
+  name: string;
+  mode: TransportMode;
+  trustTier: RemoteTrustTier;
+  relayUrl?: string;
+  directUrl?: string;
+  roomId?: string;
+  peerPubkey?: string | null;
+  status: 'online' | 'offline' | 'connecting' | 'error';
+  lastError?: string | null;
+  offers: SharedCliOffer[];
+  activeRunCount: number;
+  lastSeenAt?: number | null;
+  createdAt: number;
+}
+
+export interface RemoteHostedJobInfo {
+  runId: string;
+  callerDeviceId: string;
+  callerName: string;
+  engineId: string;
+  model?: string | null;
+  projectId: string;
+  branchName: string;
+  trustTier: RemoteTrustTier;
+  status: 'running' | 'completed' | 'failed' | 'stopped';
+  sandboxed: boolean;
+  tokensUsed: number;
+  startedAt: number;
+  finishedAt?: number | null;
+  error?: string | null;
+}

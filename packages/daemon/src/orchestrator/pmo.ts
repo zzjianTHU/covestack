@@ -843,7 +843,8 @@ export class PmoOrchestrator {
 
     const executeLockedOrParallel = async (): Promise<DispatchOutcome> => {
 
-    const worker = this.workerRegistry.pickWorker(resolution.engine.type);
+    const preferredWorkerId = resolution.engine.envVars?.COVE_REMOTE_WORKER_ID || 'local-main';
+    const worker = this.workerRegistry.pickWorker(resolution.engine.type, preferredWorkerId);
     const runId = `run-${randomUUID().slice(0, 10)}`;
     const now = Date.now();
 
