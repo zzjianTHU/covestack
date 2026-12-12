@@ -429,3 +429,48 @@ export const AutoConnectCliApiSchema = z.object({
   engineId: z.string().optional(),
   protocolHint: ApiProtocolHintSchema.default('auto'),
 });
+
+export const ProjectMemberRoleSchema = z.enum(['owner', 'contributor', 'observer']);
+export const PairingTicketKindSchema = z.enum(['owner_device', 'project_member', 'friend_cli']);
+export const TransportModeSchema = z.enum(['relay', 'direct']);
+
+export const UpdateRelayConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  mode: TransportModeSchema.optional(),
+  relayUrl: z.string().max(500).optional(),
+  relaySecret: z.string().max(500).nullable().optional(),
+  directUrl: z.string().max(500).optional(),
+});
+
+export const CreatePairingTicketSchema = z.object({
+  kind: PairingTicketKindSchema.default('owner_device'),
+  projectId: z.string().min(1).nullable().optional(),
+  ttlSec: z.number().int().min(30).max(3600).default(300),
+  suggestedRole: ProjectMemberRoleSchema.default('contributor'),
+  dailyRunLimit: z.number().int().positive().max(10000).nullable().optional(),
+  dailyTokenLimit: z.number().int().positive().max(100_000_000).nullable().optional(),
+});
+
+export const SubmitPairingClaimSchema = z.object({
+  ticketId: z.string().min(1),
+  secret: z.string().min(1),
+  peerPubkey: z.string().min(16),
+  displayName: z.string().min(1).max(80),
+  signature: z.string().min(16),
+  timestamp: z.number().int().positive(),
+  githubUsername: z.string().max(80).optional(),
+});
+
+export const ResolvePairingClaimSchema = z.object({
+  claimId: z.string().min(1),
+  approve: z.boolean(),
+  displayName: z.string().min(1).max(80).optional(),
+  role: ProjectMemberRoleSchema.optional(),
+  dailyRunLimit: z.number().int().positive().max(10000).nullable().optional(),
+  dailyTokenLimit: z.number().int().positive().max(100_000_000).nullable().optional(),
+  expiresInDays: z.number().int().min(1).max(3650).nullable().optional(),
+});
+
+export const RevokeDeviceSchema = z.object({
+  reason: z.string().max(240).optional(),
+});

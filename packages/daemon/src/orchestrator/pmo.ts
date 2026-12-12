@@ -405,7 +405,7 @@ const MAX_RECOVERY_AGE_MS = 24 * 60 * 60 * 1000;
 
 export class PmoOrchestrator {
   readonly runTokens = new RunTokens();
-  private readonly writeLock = new WorktreeWriteLock();
+  private readonly writeLock: WorktreeWriteLock;
   private readonly pendingDecisionsBySession = new Map<string, string[]>();
   private readonly wakeTimers = new Map<string, NodeJS.Timeout>();
   private readonly activeWakeProjects = new Set<string>();
@@ -425,7 +425,9 @@ export class PmoOrchestrator {
     private readonly contextManager: ContextManager,
     private readonly heartbeatWatchdog: HeartbeatWatchdog,
     private readonly broadcast?: (event: ServerWsEvent) => void
-  ) {}
+  ) {
+    this.writeLock = new WorktreeWriteLock(db);
+  }
 
   setAutoWakeDebounceMs(ms: number): void {
     this.autoWakeDebounceMs = Math.max(0, ms);

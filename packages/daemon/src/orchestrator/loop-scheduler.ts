@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { LoopJob, LoopJobStatus, ServerWsEvent } from '@coveworker/shared';
 import { mapLoopJobRow, type DbHandle } from '../db/database.js';
+import { createDecisionRecord } from './decisions.js';
+import { computeRepoTreeHash, ProgressCircuitBreaker } from './progress-circuit.js';
 import type { PmoOrchestrator } from './pmo.js';
 
 export class LoopScheduler {
@@ -11,8 +13,13 @@ export class LoopScheduler {
     private readonly db: DbHandle,
     private readonly pmo: PmoOrchestrator,
     private readonly broadcast?: (event: ServerWsEvent) => void,
-    private readonly pollIntervalMs = 5_000
+    private readonly pollIntervalMs = 5_000,
+    private readonly progressCircuit = new ProgressCircuitBreaker()
   ) {}
+
+  getProgressCircuit(): ProgressCircuitBreaker {
+    return this.progressCircuit;
+  }
 
   start(): void {
     if (this.timer) return;
@@ -133,25 +140,49 @@ export class LoopScheduler {
 
       this.runningJobIds.add(job.id);
       const nextCount = job.runCount + 1;
-      const nextStatus: LoopJobStatus = nextCount >= job.maxRuns ? 'completed' : 'active';
+      let nextStatus: LoopJobStatus = nextCount >= job.maxRuns ? 'completed' : 'active';
       const nextRunAt = Date.now() + job.intervalSec * 1000;
+      let roundErrMsg: string | null = null;
 
       try {
         await this.pmo.handleChat(job.sessionId, {
           content: `[定时巡检 #${nextCount}/${job.maxRuns}] ${job.prompt}`,
         });
-        this.db
-          .prepare(
-            `UPDATE loop_jobs SET run_count = ?, status = ?, next_run_at = ?, last_run_at = ?, last_error = NULL, updated_at = ? WHERE id = ?`
-          )
-          .run(nextCount, nextStatus, nextRunAt, Date.now(), Date.now(), job.id);
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
+        roundErrMsg = err instanceof Error ? err.message : String(err);
+      }
+
+      try {
+        const projRow = this.db
+          .prepare('SELECT repo_path FROM projects WHERE id = ?')
+          .get(job.projectId) as { repo_path?: string } | undefined;
+        const treeHash = projRow?.repo_path ? await computeRepoTreeHash(projRow.repo_path) : null;
+        const circuit = this.progressCircuit.recordRound({
+          key: `loop:${job.id}`,
+          treeHash,
+          failedTests: roundErrMsg ? 1 : 0,
+        });
+        if (circuit.tripped) {
+          nextStatus = 'paused';
+          roundErrMsg = circuit.reason || 'Progress circuit tripped; waiting for human confirmation';
+          createDecisionRecord(this.db, this.broadcast ?? (() => {}), {
+            projectId: job.projectId,
+            goalId: job.goalId ?? null,
+            title: '24×7 无人巡检触发进展熔断',
+            summary: `${roundErrMsg}（巡检任务：${job.prompt.slice(0, 120)}）`,
+            recommendation: '请查看当前进度并确认是否继续自动巡检',
+            options: [
+              { id: 'resume', label: '确认并恢复巡检', consequence: '重置进展熔断计数并恢复定时巡检' },
+              { id: 'pause', label: '保持暂停，稍后人工处理', consequence: '暂停定时巡检直到人工继续指令' },
+            ],
+            riskType: 'normal',
+          });
+        }
         this.db
           .prepare(
             `UPDATE loop_jobs SET run_count = ?, status = ?, next_run_at = ?, last_run_at = ?, last_error = ?, updated_at = ? WHERE id = ?`
           )
-          .run(nextCount, nextStatus, nextRunAt, Date.now(), errMsg, Date.now(), job.id);
+          .run(nextCount, nextStatus, nextRunAt, Date.now(), roundErrMsg, Date.now(), job.id);
       } finally {
         this.runningJobIds.delete(job.id);
         const updatedRow = this.db

@@ -300,6 +300,76 @@ CREATE TABLE IF NOT EXISTS pmo_incidents (
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pairing_tickets (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  project_id TEXT,
+  scope_json TEXT NOT NULL DEFAULT '{}',
+  secret_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trusted_devices (
+  id TEXT PRIMARY KEY,
+  peer_pubkey TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  is_owner_device INTEGER NOT NULL DEFAULT 0,
+  token_hash TEXT NOT NULL UNIQUE,
+  relay_scopes_json TEXT NOT NULL DEFAULT '[]',
+  expires_at INTEGER,
+  daily_run_limit INTEGER,
+  daily_token_limit INTEGER,
+  active INTEGER NOT NULL DEFAULT 1,
+  last_seen_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_members (
+  project_id TEXT NOT NULL,
+  peer_pubkey TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'observer',
+  github_username TEXT,
+  github_verified INTEGER NOT NULL DEFAULT 0,
+  github_permission TEXT,
+  added_by_pubkey TEXT,
+  created_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  PRIMARY KEY (project_id, peer_pubkey),
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS worktree_leases (
+  worktree_id TEXT PRIMARY KEY,
+  holder_run_id TEXT NOT NULL,
+  holder_peer_id TEXT NOT NULL,
+  fencing_token INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS worktree_lease_seq (
+  worktree_id TEXT PRIMARY KEY,
+  last_token INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS peer_usage_logs (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  project_id TEXT,
+  session_id TEXT,
+  is_run INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_project ON goals(project_id);
 CREATE INDEX IF NOT EXISTS idx_goal_deps_project ON goal_dependencies(project_id);
 CREATE INDEX IF NOT EXISTS idx_ideas_project ON ideas(project_id);
@@ -309,4 +379,8 @@ CREATE INDEX IF NOT EXISTS idx_runs_status ON task_runs(status, last_heartbeat_a
 CREATE INDEX IF NOT EXISTS idx_usage_engine_time ON usage_events(engine_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_delivery_project ON delivery_runs(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_pmo_incidents_project ON pmo_incidents(project_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_trusted_devices_active ON trusted_devices(active, expires_at);
+CREATE INDEX IF NOT EXISTS idx_project_members_pubkey ON project_members(peer_pubkey);
+CREATE INDEX IF NOT EXISTS idx_worktree_leases_expires ON worktree_leases(expires_at);
+CREATE INDEX IF NOT EXISTS idx_peer_usage_device_time ON peer_usage_logs(device_id, created_at);
 `;

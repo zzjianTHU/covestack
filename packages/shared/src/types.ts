@@ -646,3 +646,118 @@ export interface AppUpdateState {
   stashRef: string | null;
   restartRequired: boolean;
 }
+
+export type ProjectMemberRole = 'owner' | 'contributor' | 'observer';
+
+export type PairingTicketKind = 'owner_device' | 'project_member' | 'friend_cli';
+
+export type TransportMode = 'relay' | 'direct';
+
+export interface RelayConfig {
+  enabled: boolean;
+  mode: TransportMode;
+  relayUrl: string;
+  relaySecretSet: boolean;
+  relaySecretHint?: string;
+  directUrl: string;
+  updatedAt: number;
+}
+
+export interface NodeIdentityInfo {
+  pubkey: string;
+  fingerprint: string;
+  displayName: string;
+  roomId: string;
+  createdAt: number;
+}
+
+export interface PairingTicketInfo {
+  id: string;
+  kind: PairingTicketKind;
+  projectId?: string | null;
+  roomId: string;
+  relayUrl: string;
+  directUrl?: string;
+  secret?: string;
+  pairUrl: string;
+  expiresAt: number;
+  usedAt?: number | null;
+  createdAt: number;
+}
+
+export type PairingClaimStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export interface PendingPairingRequest {
+  claimId: string;
+  ticketId: string;
+  kind: PairingTicketKind;
+  projectId?: string | null;
+  peerPubkey: string;
+  displayName: string;
+  suggestedRole: ProjectMemberRole;
+  githubUsername?: string | null;
+  githubVerified?: boolean;
+  githubPermission?: string | null;
+  status: PairingClaimStatus;
+  requestedAt: number;
+  expiresAt: number;
+}
+
+export interface TrustedDeviceInfo {
+  id: string;
+  peerPubkey: string;
+  displayName: string;
+  isOwnerDevice: boolean;
+  relayScopes: string[];
+  expiresAt?: number | null;
+  dailyRunLimit?: number | null;
+  dailyTokenLimit?: number | null;
+  active: boolean;
+  lastSeenAt?: number | null;
+  createdAt: number;
+}
+
+export interface ProjectMemberInfo {
+  projectId: string;
+  peerPubkey: string;
+  role: ProjectMemberRole;
+  displayName?: string | null;
+  githubUsername?: string | null;
+  githubVerified: boolean;
+  githubPermission?: string | null;
+  addedByPubkey?: string | null;
+  createdAt: number;
+  revokedAt?: number | null;
+}
+
+export interface WorktreeLeaseInfo {
+  worktreeId: string;
+  holderRunId: string;
+  holderPeerId: string;
+  fencingToken: number;
+  expiresAt: number;
+  updatedAt: number;
+}
+
+export interface RelayRuntimeStatus {
+  connected: boolean;
+  mode: TransportMode;
+  relayUrl: string;
+  directUrl: string;
+  roomId: string;
+  connectedPeers: number;
+  lastConnectedAt?: number | null;
+  lastError?: string | null;
+  seq: number;
+}
+
+export interface ProgressCircuitState {
+  key: string;
+  lastTreeHash: string | null;
+  lastFailedTests: number | null;
+  noProgressRounds: number;
+  unconfirmedRounds: number;
+  tripped: boolean;
+  reason: string | null;
+  updatedAt: number;
+}

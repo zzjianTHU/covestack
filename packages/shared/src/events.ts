@@ -6,13 +6,16 @@ import type {
   Goal,
   Idea,
   LoopJob,
+  PendingPairingRequest,
   PlanItem,
   QuotaWindowSummary,
+  RelayRuntimeStatus,
   RemoteChannelConfig,
   Role,
   Session,
   TaskRun,
   TraceStep,
+  TrustedDeviceInfo,
   WorkerNodeInfo,
 } from './types.js';
 
@@ -140,5 +143,31 @@ export type ServerWsEvent =
       type: 'roles:updated';
       payload: {
         roles: Role[];
+      };
+    }
+  | {
+      type: 'relay:status';
+      payload: {
+        status: RelayRuntimeStatus;
+      };
+    }
+  | {
+      type: 'pairing:pending';
+      payload: {
+        claim: PendingPairingRequest;
+      };
+    }
+  | {
+      type: 'pairing:resolved';
+      payload: {
+        claimId: string;
+        approved: boolean;
+        deviceId?: string;
+      };
+    }
+  | {
+      type: 'device:updated';
+      payload: {
+        devices: TrustedDeviceInfo[];
       };
     };

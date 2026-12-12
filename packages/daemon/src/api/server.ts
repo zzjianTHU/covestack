@@ -8,7 +8,12 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import cors from 'cors';
 import express, { type Request, type Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { isAllowedLocalRequest, isAllowedOrigin, localAccessGuard } from './local-access.js';
+import {
+  type AuthedRequest,
+  createAccessControlGuard,
+  isAllowedOrigin,
+  resolveWsRequestActor,
+} from './local-access.js';
 import {
   AnswerQuestionCardSchema,
   ApplyAppUpdateSchema,
@@ -110,7 +115,18 @@ import { buildGenieRecommendations } from '../orchestrator/genie-recommender.js'
 import { HeartbeatWatchdog } from '../orchestrator/heartbeat.js';
 import { LoopScheduler } from '../orchestrator/loop-scheduler.js';
 import { buildCliInjectionPreview, PmoOrchestrator } from '../orchestrator/pmo.js';
+import { ProgressCircuitBreaker } from '../orchestrator/progress-circuit.js';
 import { QuotaTracker } from '../orchestrator/quota.js';
+import {
+  authorize,
+  ensureProjectOwner,
+  listAccessibleProjectIds,
+  type RequestActor,
+} from '../relay/authz.js';
+import { loadRelayConfigFromDb, RelayBridgeClient } from '../relay/bridge-client.js';
+import { createDeviceAuthzMiddleware, registerRelayRoutes } from '../relay/http-routes.js';
+import { loadOrCreateNodeIdentity, type NodeIdentity } from '../relay/identity.js';
+import { PairingManager } from '../relay/pairing.js';
 import { readDiscoveredSkillFile, scanSkills } from '../skills/scanner.js';
 import { AppAutoUpdater } from '../updater/auto-updater.js';
 import { LocalWorkerNode } from '../workers/local-worker.js';
@@ -132,6 +148,10 @@ export interface DaemonRuntime {
   server: http.Server;
   wss: WebSocketServer;
   broadcast: (event: ServerWsEvent) => void;
+  hostIdentity: NodeIdentity;
+  pairingManager: PairingManager;
+  relayBridge: RelayBridgeClient;
+  progressCircuit: ProgressCircuitBreaker;
   contextManager: ContextManager;
   quotaTracker: QuotaTracker;
   heartbeatWatchdog: HeartbeatWatchdog;
@@ -221,6 +241,7 @@ export function createDaemonRuntime(options: {
   seedDemoData?: boolean;
   autoResumeDelayMs?: number;
   disableAutoResume?: boolean;
+  disableRelayAutoStart?: boolean;
   appRepoDir?: string | null;
   disableAutoUpdateCheck?: boolean;
   autoUpdateSkipBuild?: boolean;
@@ -232,26 +253,114 @@ export function createDaemonRuntime(options: {
   });
   ensureScratchProject(db, options.paths.dataDir);
 
-  const app = express();
-  app.use(localAccessGuard);
-  app.use(cors({ origin: (origin, callback) => callback(null, isAllowedOrigin(origin)) }));
-  app.use(express.json({ limit: '25mb' }));
+  const hostIdentity = loadOrCreateNodeIdentity(options.paths.dataDir);
+  const existingProjRows = db
+    .prepare('SELECT id FROM projects WHERE id != ?')
+    .all(SCRATCH_PROJECT_ID) as Array<{ id: string }>;
+  for (const pr of existingProjRows) {
+    ensureProjectOwner(db, pr.id, hostIdentity.pubkey);
+  }
 
+  const progressCircuit = new ProgressCircuitBreaker();
+  const wsActors = new WeakMap<WebSocket, RequestActor>();
+  let relayBridge: RelayBridgeClient | undefined;
+  let disconnectLocalDevice: (deviceId: string | '*') => void = () => {};
+
+  const app = express();
   const server = http.createServer(app);
   const wss = new WebSocketServer({
     server,
     path: '/ws',
-    verifyClient: (info: { req: http.IncomingMessage }) => isAllowedLocalRequest(info.req),
+    verifyClient: (info: { req: http.IncomingMessage }) =>
+      Boolean(resolveWsRequestActor(info.req, db)),
   });
+
+  wss.on('connection', (ws, req) => {
+    const actor = resolveWsRequestActor(req, db);
+    if (actor) {
+      wsActors.set(ws, actor);
+    }
+  });
+
+  disconnectLocalDevice = (deviceId: string | '*') => {
+    for (const client of wss.clients) {
+      const actor = wsActors.get(client);
+      if (
+        actor?.kind === 'device' &&
+        (deviceId === '*' || actor.device.id === deviceId)
+      ) {
+        client.close(4001, 'Device revoked');
+      }
+    }
+  };
+
+  const canSocketReceive = (ws: WebSocket, event: ServerWsEvent): boolean => {
+    const actor = wsActors.get(ws) ?? { kind: 'local' as const };
+    if (actor.kind === 'local' || actor.device.isOwnerDevice) return true;
+    if (
+      event.type === 'relay:status' ||
+      event.type === 'pairing:pending' ||
+      event.type === 'pairing:resolved' ||
+      event.type === 'device:updated'
+    ) {
+      return false;
+    }
+    const projectId =
+      event.type === 'run:status'
+        ? event.payload.run.projectId
+        : event.type === 'board:updated' ||
+            event.type === 'idea:updated' ||
+            event.type === 'delivery:updated' ||
+            event.type === 'loop:updated'
+          ? event.payload.projectId
+          : event.type === 'decision:created' || event.type === 'decision:resolved'
+            ? event.payload.decision.projectId
+            : null;
+    if (!projectId) {
+      return event.type === 'roles:updated' || event.type === 'engine:health';
+    }
+    return authorize(db, actor, projectId, 'observer').allowed;
+  };
 
   const broadcast = (event: ServerWsEvent) => {
     const raw = JSON.stringify(event);
     for (const client of wss.clients) {
-      if (client.readyState === WebSocket.OPEN) {
+      if (client.readyState === WebSocket.OPEN && canSocketReceive(client, event)) {
         client.send(raw);
       }
     }
+    relayBridge?.publishServerEvent(event);
   };
+
+  const pairingManager = new PairingManager(
+    db,
+    hostIdentity,
+    broadcast,
+    (deviceId) => {
+      relayBridge?.disconnectDevice(deviceId);
+      disconnectLocalDevice(deviceId);
+    },
+    () => {
+      const { config } = loadRelayConfigFromDb(db);
+      return { relayUrl: config.relayUrl, directUrl: config.directUrl };
+    }
+  );
+  relayBridge = new RelayBridgeClient(
+    db,
+    hostIdentity,
+    pairingManager,
+    broadcast,
+    disconnectLocalDevice
+  );
+  relayBridge.setLocalPortResolver(() => {
+    const addr = server.address();
+    return addr && typeof addr === 'object' ? addr.port : options.paths.port;
+  });
+
+  app.use(createAccessControlGuard({ db, bridgeNonce: relayBridge.internalNonce }));
+  app.use(cors({ origin: (origin, callback) => callback(null, isAllowedOrigin(origin)) }));
+  app.use(express.json({ limit: '25mb' }));
+  app.use(createDeviceAuthzMiddleware(db));
 
   const contextManager = new ContextManager(db, broadcast);
   const quotaTracker = new QuotaTracker(db, broadcast);
@@ -283,7 +392,7 @@ export function createDaemonRuntime(options: {
   // Persist interrupted running/stalled tasks as 'pending' recovery before clearing orphaned locks
   pmo.markInterruptedRunsForRecovery(Date.now());
   const remoteChannels = new RemoteChannelManager(db, pmo, options.paths.port, broadcast);
-  const loopScheduler = new LoopScheduler(db, pmo, broadcast);
+  const loopScheduler = new LoopScheduler(db, pmo, broadcast, 5_000, progressCircuit);
   const deliveryEngine = new DeliveryEngine(
     db,
     options.paths,
@@ -395,12 +504,18 @@ export function createDaemonRuntime(options: {
     res.json(autoUpdater.updateConfig(parsed.data));
   });
 
+  // Relay, Pairing & Project Membership
+  registerRelayRoutes({ app, db, hostIdentity, pairingManager, relayBridge });
+
   // Projects
-  app.get('/api/projects', (_req, res) => {
+  app.get('/api/projects', (req, res) => {
+    const actor = (req as AuthedRequest).coveActor ?? { kind: 'local' as const };
+    const accessible = listAccessibleProjectIds(db, actor);
     const rows = db
       .prepare('SELECT * FROM projects WHERE id != ? ORDER BY created_at ASC')
       .all(SCRATCH_PROJECT_ID) as Record<string, unknown>[];
-    res.json(rows.map(mapProjectRow));
+    const items = rows.map(mapProjectRow);
+    res.json(accessible ? items.filter((p) => accessible.has(p.id)) : items);
   });
 
   app.post('/api/projects', (req, res) => {
@@ -435,6 +550,7 @@ export function createDaemonRuntime(options: {
       `INSERT INTO sessions (id, project_id, title, mode, pmo_role, role_id, status, created_at, updated_at)
        VALUES (?, ?, 'PMO 指挥台', 'pmo_chat', 'primary', 'role-pmo', 'idle', ?, ?)`
     ).run(sessId, id, now, now);
+    ensureProjectOwner(db, id, hostIdentity.pubkey);
 
     const row = db
       .prepare('SELECT * FROM projects WHERE id = ?')
@@ -1044,13 +1160,16 @@ export function createDaemonRuntime(options: {
 
   // Ideas
   app.get('/api/ideas', (req, res) => {
+    const actor = (req as AuthedRequest).coveActor ?? { kind: 'local' as const };
+    const accessible = listAccessibleProjectIds(db, actor);
     const projectId = String(req.query.projectId || '');
     const rows = projectId
       ? (db
           .prepare('SELECT * FROM ideas WHERE project_id = ? ORDER BY created_at DESC')
           .all(projectId) as Record<string, unknown>[])
       : (db.prepare('SELECT * FROM ideas ORDER BY created_at DESC').all() as Record<string, unknown>[]);
-    res.json(rows.map(mapIdeaRow));
+    const items = rows.map(mapIdeaRow);
+    res.json(accessible ? items.filter((i) => accessible.has(i.projectId)) : items);
   });
 
   app.post('/api/ideas', (req, res) => {
@@ -1108,13 +1227,16 @@ export function createDaemonRuntime(options: {
 
   // Decisions
   app.get('/api/decisions', (req, res) => {
+    const actor = (req as AuthedRequest).coveActor ?? { kind: 'local' as const };
+    const accessible = listAccessibleProjectIds(db, actor);
     const projectId = String(req.query.projectId || '');
     const rows = projectId
       ? (db
           .prepare('SELECT * FROM decisions WHERE project_id = ? ORDER BY created_at DESC')
           .all(projectId) as Record<string, unknown>[])
       : (db.prepare('SELECT * FROM decisions ORDER BY created_at DESC').all() as Record<string, unknown>[]);
-    res.json(rows.map(mapDecisionRow));
+    const items = rows.map(mapDecisionRow);
+    res.json(accessible ? items.filter((d) => accessible.has(d.projectId)) : items);
   });
 
   app.post('/api/decisions', (req, res) => {
@@ -1139,6 +1261,12 @@ export function createDaemonRuntime(options: {
     if (!parsed.success) return sendZodError(res, parsed.error);
     const decision = resolveDecisionRecord(db, broadcast, req.params.id, parsed.data);
     if (!decision) return res.status(404).json({ error: 'Decision not found' });
+    const loops = db
+      .prepare('SELECT id FROM loop_jobs WHERE project_id = ?')
+      .all(decision.projectId) as Array<{ id: string }>;
+    for (const lp of loops) {
+      progressCircuit.recordHumanConfirmation(`loop:${lp.id}`);
+    }
     if (parsed.data.status === 'approved' && decision.goalId) {
       pmo.archiveGoalChildSessions(decision.goalId);
     }
@@ -1147,13 +1275,16 @@ export function createDaemonRuntime(options: {
 
   // Sessions & Chat
   app.get('/api/sessions', (req, res) => {
+    const actor = (req as AuthedRequest).coveActor ?? { kind: 'local' as const };
+    const accessible = listAccessibleProjectIds(db, actor);
     const projectId = String(req.query.projectId || '');
     const rows = projectId
       ? (db
           .prepare('SELECT * FROM sessions WHERE project_id = ? ORDER BY updated_at DESC')
           .all(projectId) as Record<string, unknown>[])
       : (db.prepare('SELECT * FROM sessions ORDER BY updated_at DESC').all() as Record<string, unknown>[]);
-    res.json(rows.map(mapSessionRow));
+    const items = rows.map(mapSessionRow);
+    res.json(accessible ? items.filter((s) => accessible.has(s.projectId)) : items);
   });
 
   app.post('/api/sessions', (req, res) => {
@@ -1227,6 +1358,12 @@ export function createDaemonRuntime(options: {
       return res.status(400).json({
         error: '该 PMO 班次已换班归档为只读，请切换到当前「PMO 指挥台」继续对话。',
       });
+    }
+    const loopsForSession = db
+      .prepare('SELECT id FROM loop_jobs WHERE session_id = ?')
+      .all(sessionId) as Array<{ id: string }>;
+    for (const lp of loopsForSession) {
+      progressCircuit.recordHumanConfirmation(`loop:${lp.id}`);
     }
     const isAsync = parsed.data.async === true || req.query.async === '1';
     if (isAsync) {
@@ -1522,13 +1659,16 @@ export function createDaemonRuntime(options: {
 
   // Worktrees
   app.get('/api/worktrees', (req, res) => {
+    const actor = (req as AuthedRequest).coveActor ?? { kind: 'local' as const };
+    const accessible = listAccessibleProjectIds(db, actor);
     const projectId = String(req.query.projectId || '');
     const rows = projectId
       ? (db
           .prepare('SELECT * FROM worktrees WHERE project_id = ? ORDER BY created_at DESC')
           .all(projectId) as Record<string, unknown>[])
       : (db.prepare('SELECT * FROM worktrees ORDER BY created_at DESC').all() as Record<string, unknown>[]);
-    res.json(rows.map(mapWorktreeRow));
+    const items = rows.map(mapWorktreeRow);
+    res.json(accessible ? items.filter((w) => accessible.has(w.projectId)) : items);
   });
 
   app.post('/api/worktrees', async (req, res) => {
@@ -2488,8 +2628,11 @@ export function createDaemonRuntime(options: {
   });
 
   app.get('/api/loops', (req, res) => {
+    const actor = (req as AuthedRequest).coveActor ?? { kind: 'local' as const };
+    const accessible = listAccessibleProjectIds(db, actor);
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
-    res.json(loopScheduler.listLoops(sessionId));
+    const items = loopScheduler.listLoops(sessionId);
+    res.json(accessible ? items.filter((lp) => accessible.has(lp.projectId)) : items);
   });
 
   app.post('/api/loops', (req, res) => {
@@ -2506,6 +2649,7 @@ export function createDaemonRuntime(options: {
   });
 
   app.post('/api/loops/:id/resume', (req, res) => {
+    progressCircuit.recordHumanConfirmation(`loop:${req.params.id}`);
     const job = loopScheduler.setLoopStatus(req.params.id, 'active');
     if (!job) return res.status(404).json({ error: 'Loop job not found' });
     res.json(job);
@@ -2695,6 +2839,9 @@ export function createDaemonRuntime(options: {
   remoteChannels.start();
   loopScheduler.start();
   autoUpdater.start();
+  if (!options.disableRelayAutoStart) {
+    relayBridge.start();
+  }
   const initialHealthCheckPromise = options.skipInitialHealthCheck
     ? Promise.resolve()
     : checkAllEngines(db, broadcast).catch(() => undefined);
@@ -2714,6 +2861,10 @@ export function createDaemonRuntime(options: {
     server,
     wss,
     broadcast,
+    hostIdentity,
+    pairingManager,
+    relayBridge,
+    progressCircuit,
     contextManager,
     quotaTracker,
     heartbeatWatchdog,
@@ -2724,6 +2875,7 @@ export function createDaemonRuntime(options: {
     remoteChannels,
     autoUpdater,
     close: async () => {
+      relayBridge?.stop();
       pmo.dispose();
       pmo.markGracefulShutdownInterruptedRuns();
       heartbeatWatchdog.stop();

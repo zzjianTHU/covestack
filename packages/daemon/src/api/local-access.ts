@@ -1,20 +1,18 @@
 import type { IncomingMessage } from 'node:http';
 import type { NextFunction, Request, Response } from 'express';
+import type { DbHandle } from '../db/database.js';
+import {
+  extractBearerToken,
+  type RequestActor,
+  resolveDeviceFromBearer,
+} from '../relay/authz.js';
+import { verifyInternalBridgeRequest } from '../relay/bridge-client.js';
 
 /**
- * The daemon can start CLI agents and run commands, so only local clients may
- * talk to it.
- *
- * - Host: the request must be addressed to a loopback name. This blocks DNS
- *   rebinding, where a web page resolves its own domain to 127.0.0.1.
- * - Origin: browsers send it on cross-origin requests, including WebSocket
- *   handshakes, which CORS does not cover. Only local pages (the Web UI, the
- *   Vite dev server, the Tauri webview) are accepted. Requests without an
- *   Origin (CLIs, the MCP bridge, webhooks) are not affected.
- *
- * Extra names can be allowed with COVE_ALLOWED_HOSTS / COVE_ALLOWED_ORIGINS
- * (comma separated), e.g. for a tunnel that forwards a webhook. Setting
- * COVE_ALLOWED_HOSTS to "*" disables the Host check.
+ * The daemon can start CLI agents and run commands, so unauthenticated requests
+ * are restricted to local clients. Remote devices may access the daemon either
+ * via the internal authenticated WSS relay bridge or directly (e.g. Tailscale/LAN/TLS)
+ * with an active Bearer deviceToken.
  */
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
@@ -70,4 +68,74 @@ export function localAccessGuard(req: Request, res: Response, next: NextFunction
     return;
   }
   next();
+}
+
+export interface AuthedRequest extends Request {
+  coveActor?: RequestActor;
+}
+
+export function resolveWsRequestActor(
+  req: IncomingMessage,
+  db: DbHandle
+): RequestActor | null {
+  let queryToken: string | undefined;
+  try {
+    const parsed = new URL(req.url || '/', 'http://127.0.0.1');
+    queryToken = parsed.searchParams.get('token') ?? undefined;
+  } catch {
+    queryToken = undefined;
+  }
+
+  const rawToken = extractBearerToken(req.headers.authorization, queryToken);
+  if (rawToken?.startsWith('cwdev_')) {
+    const device = resolveDeviceFromBearer(db, rawToken);
+    if (!device) return null;
+    return { kind: 'device', device };
+  }
+
+  if (isAllowedLocalRequest(req)) {
+    return { kind: 'local' };
+  }
+  return null;
+}
+
+export function createAccessControlGuard(options: {
+  db: DbHandle;
+  bridgeNonce: string;
+}): (req: AuthedRequest, res: Response, next: NextFunction) => void {
+  return (req, res, next) => {
+    const bridgeDevice = verifyInternalBridgeRequest(req, options.bridgeNonce, options.db);
+    if (bridgeDevice) {
+      req.coveActor = { kind: 'device', device: bridgeDevice };
+      next();
+      return;
+    }
+
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer?.startsWith('cwdev_')) {
+      const device = resolveDeviceFromBearer(options.db, bearer);
+      if (!device) {
+        res.status(401).json({ error: 'Invalid, expired, or revoked device token' });
+        return;
+      }
+      req.coveActor = { kind: 'device', device };
+      next();
+      return;
+    }
+
+    // Pairing claims authenticate via single-use ticket secret + Ed25519 signature inside the handler.
+    if (req.method === 'POST' && req.path === '/api/relay/pair/claim') {
+      req.coveActor = { kind: 'local' };
+      next();
+      return;
+    }
+
+    if (!isAllowedLocalRequest(req)) {
+      res.status(403).json({ error: 'CoveStack daemon only accepts requests from local clients' });
+      return;
+    }
+
+    req.coveActor = { kind: 'local' };
+    next();
+  };
 }
