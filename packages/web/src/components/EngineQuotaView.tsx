@@ -727,7 +727,7 @@ export const EngineQuotaView: React.FC = () => {
                   className="inline-flex items-center gap-1 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-1 text-[11px] font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)]"
                 >
                   <Plus className="h-3 w-3" />
-                  <span>接入远端 CLI</span>
+                  <span>借用算力</span>
                 </button>
               </div>
             </div>

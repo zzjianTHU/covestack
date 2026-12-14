@@ -139,7 +139,7 @@ export const PairConnectModal: React.FC = () => {
       setCliToken('');
       showToast(`已接入「${conn.name}」(${conn.offers.length} 个 CLI)`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '接入远端 CLI 失败');
+      setErrorMsg(err instanceof Error ? err.message : '借用算力连接失败');
     } finally {
       setConnecting(false);
       setStageText(null);
@@ -305,7 +305,7 @@ export const PairConnectModal: React.FC = () => {
               }`}
             >
               <Cpu className="h-3 w-3" />
-              <span>接入远端 CLI</span>
+              <span>借用算力</span>
             </button>
             <button
               type="button"
@@ -320,7 +320,7 @@ export const PairConnectModal: React.FC = () => {
               }`}
             >
               <Server className="h-3 w-3" />
-              <span>遥控工作台</span>
+              <span>远程控机</span>
             </button>
           </div>
 
