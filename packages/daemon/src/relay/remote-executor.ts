@@ -27,6 +27,7 @@ import {
 } from './remote-protocol.js';
 import {
   assessEngineSandboxCompatibility,
+  getEngineSandboxRuntimeOptions,
   writeTempSandboxProfile,
 } from './sandbox.js';
 
@@ -391,8 +392,11 @@ export class RemoteExecutorHost {
         fs.mkdirSync(sandboxCacheDir, { recursive: true });
         if (process.platform === 'darwin') {
           const sandboxDir = path.join(this.dataDir, 'peer-sandbox');
+          const runtimeOpts = getEngineSandboxRuntimeOptions(rawEngine);
           const profile = writeTempSandboxProfile(sandboxDir, {
-            allowedWriteDirs: [worktreeDir, sandboxCacheDir],
+            allowedWriteDirs: [worktreeDir, sandboxCacheDir, ...runtimeOpts.allowedWriteDirs],
+            allowedWriteLiterals: runtimeOpts.allowedWriteLiterals,
+            allowUserKeychain: runtimeOpts.allowUserKeychain,
           });
           sandboxCleanup = profile.cleanup;
           execEngine.envVars = {

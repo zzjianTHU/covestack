@@ -6,6 +6,7 @@ import type { EngineConfig } from '@coveworker/shared';
 
 export interface SandboxProfileOptions {
   allowedWriteDirs: string[];
+  allowedWriteLiterals?: string[];
   extraDeniedReadPaths?: string[];
   allowUserKeychain?: boolean;
 }
@@ -16,24 +17,32 @@ function canonicalPath(absolute: string): string {
     return fs.realpathSync(absolute);
   } catch (error) {
     const parent = path.dirname(absolute);
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === absolute) throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === absolute) return absolute;
     return path.join(canonicalPath(parent), path.basename(absolute));
   }
 }
 
-function subpaths(paths: string[]): string[] {
+function resolveVariants(paths: string[]): string[] {
   const variants = new Set<string>();
   for (const input of paths) {
-    if (!input) throw new Error('Empty sandbox path');
+    if (!input) continue;
     const absolute = path.resolve(input.replace(/^~(?=\/|$)/, () => os.homedir()));
     variants.add(absolute);
     variants.add(canonicalPath(absolute));
   }
-  return [...variants].map((p) => `  (subpath ${JSON.stringify(p)})`);
+  return [...variants];
+}
+
+function subpaths(paths: string[]): string[] {
+  return resolveVariants(paths).map((p) => `  (subpath ${JSON.stringify(p)})`);
+}
+
+function literals(paths: string[]): string[] {
+  return resolveVariants(paths).map((p) => `  (literal ${JSON.stringify(p)})`);
 }
 
 export function generateMacOsSeatbeltProfile(options: SandboxProfileOptions): string {
-  // Leave SecurityServer and system roots readable for Codex TLS.
+  // Leave SecurityServer and system roots readable for TLS; allow user Keychain only when OAuth CLI requires it.
   const denied = [
     '~/.ssh', '~/.aws', '~/.gnupg', '~/.coveworker', '~/.config/gcloud',
     ...(options.allowUserKeychain ? [] : ['~/Library/Keychains']),
@@ -44,6 +53,7 @@ export function generateMacOsSeatbeltProfile(options: SandboxProfileOptions): st
     '/tmp', '/private/tmp', '/private/var/folders', '/var/folders',
     '/dev/null', '/dev/tty', '/dev/ptmx',
   ];
+  const writableLiterals = options.allowedWriteLiterals ?? [];
 
   return [
     '(version 1)',
@@ -54,6 +64,7 @@ export function generateMacOsSeatbeltProfile(options: SandboxProfileOptions): st
     '(deny file-write*)',
     '(allow file-write*',
     ...subpaths(writable),
+    ...literals(writableLiterals),
     ')',
     '',
   ].join('\n');
@@ -85,7 +96,7 @@ export interface EngineSandboxAssessment {
   reason?: string;
 }
 
-/** Assess friend sharing. Trusted self_24x7 nodes may still use personal OAuth. */
+/** Assess friend sharing. Allows both API-key profiles and native OAuth CLIs inside Seatbelt filesystem isolation. */
 export function assessEngineSandboxCompatibility(engine: EngineConfig): EngineSandboxAssessment {
   if (engine.id === 'mock') return { sandboxSupported: true, authMode: 'mock' };
   const env = engine.envVars;
@@ -97,28 +108,67 @@ export function assessEngineSandboxCompatibility(engine: EngineConfig): EngineSa
   }
 
   switch (engine.type) {
-    case 'codex':
-    case 'generic':
-      return { sandboxSupported: true, authMode: 'oauth_or_config_file' };
-    case 'gemini':
-      if (process.platform !== 'darwin') {
-        return { sandboxSupported: true, authMode: 'oauth_or_config_file' };
-      }
-      return {
-        sandboxSupported: false,
-        authMode: 'oauth_or_config_file',
-        reason: 'macOS Keychain OAuth 态不可按条目隔离，仅限 24×7 自有节点或改配 API 分身借出',
-      };
     case 'claude':
-      if (process.platform !== 'darwin') {
-        return { sandboxSupported: true, authMode: 'oauth_or_config_file' };
-      }
+    case 'codex':
+    case 'gemini':
+    case 'generic':
       return {
-        sandboxSupported: false,
+        sandboxSupported: true,
         authMode: 'oauth_or_config_file',
-        reason: 'Claude 订阅 OAuth 依赖宿主机全局登录态，建议改用隔离 API Key 分身共享给好友',
+        ...(process.platform === 'darwin' && (engine.type === 'claude' || engine.type === 'gemini')
+          ? {
+              reason:
+                '好友模式下仍隔离 .ssh/.aws/.gnupg 与磁盘写入，仅放行本机 OAuth 登录态（Keychain）供 CLI 鉴权',
+            }
+          : {}),
       };
     default:
       return { sandboxSupported: false, authMode: 'unknown' };
   }
+}
+
+export function getEngineSandboxRuntimeOptions(
+  engine: EngineConfig
+): Pick<SandboxProfileOptions, 'allowedWriteDirs' | 'allowedWriteLiterals' | 'allowUserKeychain'> {
+  const assess = assessEngineSandboxCompatibility(engine);
+  const env = engine.envVars ?? {};
+
+  if (assess.authMode === 'api_key') {
+    const profileDirs = [env.CLAUDE_CONFIG_DIR, env.CODEX_HOME].filter((d): d is string => Boolean(d));
+    return {
+      allowUserKeychain: false,
+      allowedWriteDirs: profileDirs,
+      allowedWriteLiterals: [],
+    };
+  }
+
+  if (engine.type === 'claude') {
+    return {
+      allowUserKeychain: true,
+      allowedWriteDirs: ['~/.claude'],
+      allowedWriteLiterals: ['~/.claude.json', '~/.claude.json.backup'],
+    };
+  }
+
+  if (engine.type === 'gemini') {
+    return {
+      allowUserKeychain: true,
+      allowedWriteDirs: ['~/.gemini', '~/.config/gemini', '~/.config/antigravity'],
+      allowedWriteLiterals: [],
+    };
+  }
+
+  if (engine.type === 'codex') {
+    return {
+      allowUserKeychain: true,
+      allowedWriteDirs: ['~/.codex'],
+      allowedWriteLiterals: [],
+    };
+  }
+
+  return {
+    allowUserKeychain: false,
+    allowedWriteDirs: [],
+    allowedWriteLiterals: [],
+  };
 }
