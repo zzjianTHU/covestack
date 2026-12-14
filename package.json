@@ -18,7 +18,9 @@
     "test": "npm run test --workspace=@coveworker/relay && npm run test --workspace=@coveworker/daemon",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "tauri:install": "bash scripts/install-macos-app.sh"
+    "tauri:install": "bash scripts/install-macos-app.sh",
+    "win:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-windows.ps1",
+    "win:launch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-windows.ps1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
