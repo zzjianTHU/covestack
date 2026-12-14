@@ -198,7 +198,7 @@ export const HostedJobSpectator: React.FC = () => {
                   ) : (
                     <>
                       <Lock className="h-3.5 w-3.5 text-sky-400" />
-                      <span>只读旁观 · {activeJob.trustTier === 'self_24x7' ? '24×7 信任通道' : '受限通道'}</span>
+                      <span>只读旁观 · {activeJob.trustTier === 'self_24x7' ? '自有设备通道' : '好友受限通道'}</span>
                     </>
                   )}
                 </span>

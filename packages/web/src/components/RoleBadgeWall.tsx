@@ -394,7 +394,7 @@ export const RoleBadgeWall: React.FC = () => {
                         title={remoteNodeName || undefined}
                         className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-400"
                       >
-                        {remoteTrust === 'self_24x7' ? '☁️ 24×7' : '🤝 好友'}
+                        {remoteTrust === 'self_24x7' ? '🏠 我的设备' : '🤝 好友设备'}
                       </span>
                     )}
                     {isCustomProfile && !isRemoteEngine && eng && (
@@ -715,8 +715,8 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                       label: eng.name,
                       badge: eng.envVars?.COVE_REMOTE_WORKER_ID
                         ? eng.envVars.COVE_REMOTE_TRUST_TIER === 'self_24x7'
-                          ? '☁️ 24×7'
-                          : '🤝 好友'
+                          ? '🏠 我的设备'
+                          : '🤝 好友设备'
                         : eng.healthStatus,
                       icon: (
                         <EngineBrandIcon
@@ -809,8 +809,8 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                           label: eng.name,
                           badge: eng.envVars?.COVE_REMOTE_WORKER_ID
                             ? eng.envVars.COVE_REMOTE_TRUST_TIER === 'self_24x7'
-                              ? '☁️ 24×7'
-                              : '🤝 好友'
+                              ? '🏠 我的设备'
+                              : '🤝 好友设备'
                             : undefined,
                           dotColor: eng.healthStatus === 'ok' ? '#10b981' : '#64748b',
                         }))}

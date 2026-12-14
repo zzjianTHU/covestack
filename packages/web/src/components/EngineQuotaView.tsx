@@ -558,7 +558,7 @@ export const EngineQuotaView: React.FC = () => {
                                 title={remoteNodeName || undefined}
                                 className="shrink-0 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-400"
                               >
-                                {remoteTrust === 'self_24x7' ? '☁️ 24×7' : '🤝 好友'}
+                                {remoteTrust === 'self_24x7' ? '🏠 我的设备' : '🤝 好友设备'}
                                 {remoteNodeName ? ` · ${remoteNodeName}` : ''}
                               </span>
                             )}
@@ -766,8 +766,8 @@ export const EngineQuotaView: React.FC = () => {
                   <Radio className="h-3.5 w-3.5 text-sky-400" />
                   <span>
                     {peerWorkers.length > 0
-                      ? `已接入 ${peerWorkers.length} 台好友 / 24×7 远端节点（前往远程与中继管理）`
-                      : '接入好友或 24×7 服务器的 CLI'}
+                      ? `已接入 ${peerWorkers.length} 台远端算力设备（前往远程与中继管理）`
+                      : '借用好友或自己其他设备的 CLI'}
                   </span>
                 </span>
                 <Plus className="h-3.5 w-3.5 shrink-0" />

@@ -740,7 +740,7 @@ export const RemoteRelayView: React.FC = () => {
                           : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
                       }`}
                     >
-                      🤝 好友（沙箱+限额）
+                      🤝 好友设备（沙箱+限额）
                     </button>
                     <button
                       type="button"
@@ -751,7 +751,7 @@ export const RemoteRelayView: React.FC = () => {
                           : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
                       }`}
                     >
-                      ☁️ 24×7 自用
+                      🏠 我的设备（满血）
                     </button>
                   </div>
 
@@ -862,7 +862,7 @@ export const RemoteRelayView: React.FC = () => {
 
             {peerWorkers.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[var(--cw-border)] py-5 text-center text-[var(--cw-text-faint)]">
-                暂未接入好友或 24×7 远端 CLI
+                暂未接入远端算力设备
               </div>
             ) : (
               <div className="divide-y divide-[var(--cw-border)]">
@@ -883,7 +883,7 @@ export const RemoteRelayView: React.FC = () => {
                       />
                       <span className="font-medium text-[var(--cw-text)]">{peer.name}</span>
                       <span className="rounded-md bg-[var(--cw-card-soft)] px-1.5 py-0.5 text-[10px] text-[var(--cw-text-muted)]">
-                        {peer.trustTier === 'self_24x7' ? '☁️ 24×7' : '🤝 好友'}
+                        {peer.trustTier === 'self_24x7' ? '🏠 我的设备' : '🤝 好友设备'}
                       </span>
                       <span className="rounded-md border border-[var(--cw-border)] px-1.5 py-0.5 text-[10px] text-[var(--cw-text-faint)]">
                         {peer.mode === 'direct' ? '直连' : 'WSS 中继'}

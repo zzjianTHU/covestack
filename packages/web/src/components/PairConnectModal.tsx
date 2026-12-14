@@ -87,7 +87,7 @@ export const PairConnectModal: React.FC = () => {
   const handleTrustTierChange = (next: RemoteTrustTier) => {
     setTrustTier(next);
     if (!cliAliasTouched) {
-      setCliAlias(next === 'self_24x7' ? '我的 24×7 服务器' : '好友的 Mac');
+      setCliAlias(next === 'self_24x7' ? '我的设备' : '好友的 Mac');
     }
   };
 
@@ -116,7 +116,7 @@ export const PairConnectModal: React.FC = () => {
       const conn = await api.connectPeerWorker(
         cliManualMode
           ? {
-              name: cliAlias.trim() || (trustTier === 'self_24x7' ? '24×7 服务器' : '好友节点'),
+              name: cliAlias.trim() || (trustTier === 'self_24x7' ? '我的设备' : '好友设备'),
               mode: cliTransport,
               trustTier,
               ...(cliTransport === 'direct'
@@ -129,7 +129,7 @@ export const PairConnectModal: React.FC = () => {
               deviceToken: cliToken.trim(),
             }
           : {
-              name: cliAlias.trim() || (trustTier === 'self_24x7' ? '24×7 服务器' : '好友节点'),
+              name: cliAlias.trim() || (trustTier === 'self_24x7' ? '我的设备' : '好友设备'),
               pairUrl: cliPairUrl.trim(),
               trustTier,
               relaySecret: relaySecretOverride.trim() || undefined,
@@ -361,7 +361,7 @@ export const PairConnectModal: React.FC = () => {
                     : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
                 }`}
               >
-                🤝 好友算力
+                🤝 好友设备
               </button>
               <button
                 type="button"
@@ -372,7 +372,7 @@ export const PairConnectModal: React.FC = () => {
                     : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
                 }`}
               >
-                ☁️ 我的 24×7
+                🏠 我的设备
               </button>
             </div>
 

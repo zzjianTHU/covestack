@@ -763,7 +763,7 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             onClick={() => openPairModal('cli')}
-            title="接入好友 / 24×7 远端 CLI"
+            title="借用远端算力"
             className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--cw-border)] bg-[var(--cw-surface)]/70 px-2 py-1 text-[10.5px] font-medium text-[var(--cw-text-muted)] transition hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)]"
           >
             <Link2 className="h-3 w-3" />
