@@ -504,34 +504,38 @@ export const ProjectBoard: React.FC = () => {
         </div>
 
         {/* First Principles Anchor Card */}
-        <div className="cw-glass rounded-2xl p-4">
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-blue-400">
-              <Compass className="h-3.5 w-3.5" />
-              项目第一性原理
-            </span>
+        <div className="cw-glass rounded-2xl px-5 py-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span className="flex h-5 w-5 items-center justify-center rounded-md border border-[var(--cw-border)] bg-[var(--cw-card-soft)] text-[var(--cw-text-muted)]">
+                <Compass className="h-3 w-3" strokeWidth={1.75} />
+              </span>
+              <span className="text-[12.5px] font-medium tracking-[-0.01em] text-[var(--cw-text)]">
+                项目第一性原理
+              </span>
+            </div>
             {editingPrinciples ? (
               <div className="flex items-center gap-1.5 text-xs">
                 <button
                   onClick={() => setEditingPrinciples(false)}
-                  className="rounded px-2 py-0.5 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
+                  className="rounded-lg px-2.5 py-1 text-[11.5px] text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
                 >
                   取消
                 </button>
                 <button
                   onClick={() => void handleSavePrinciples()}
-                  className="inline-flex items-center gap-1 rounded bg-blue-600 px-2.5 py-0.5 text-white hover:bg-blue-500"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--cw-text)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--cw-bg)] transition hover:opacity-90"
                 >
-                  <Check className="h-3 w-3" />
+                  <Check className="h-3 w-3" strokeWidth={2} />
                   保存
                 </button>
               </div>
             ) : (
               <button
                 onClick={() => setEditingPrinciples(true)}
-                className="inline-flex items-center gap-1 text-[11px] text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
               >
-                <Edit3 className="h-3 w-3" />
+                <Edit3 className="h-3 w-3" strokeWidth={1.75} />
                 编辑
               </button>
             )}
@@ -541,27 +545,34 @@ export const ProjectBoard: React.FC = () => {
               rows={3}
               value={principlesDraft}
               onChange={(e) => setPrinciplesDraft(e.target.value)}
-              className="w-full rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-bg)]/60 p-2.5 text-xs leading-relaxed outline-none"
+              className="mt-2.5 w-full rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-bg)]/60 p-3 text-[12.5px] leading-[1.7] outline-none transition focus:border-[var(--cw-text-muted)]"
             />
           ) : (
-            <div>
+            <div className="mt-2.5">
               <div
-                className={`relative whitespace-pre-wrap text-xs leading-relaxed text-[var(--cw-text-muted)] ${
-                  principlesExpanded ? 'max-h-[50vh] overflow-y-auto pr-1' : 'max-h-[3.6em] overflow-hidden'
+                className={`relative whitespace-pre-wrap text-[12.5px] leading-[1.72] text-[var(--cw-text-muted)] ${
+                  principlesExpanded
+                    ? 'max-h-[50vh] overflow-y-auto pr-1'
+                    : (project?.firstPrinciples?.length ?? 0) > 120
+                      ? 'cw-fade-bottom max-h-[3.8em] overflow-hidden'
+                      : 'max-h-[3.8em] overflow-hidden'
                 }`}
               >
                 {project?.firstPrinciples || '尚未填写项目第一性原理，点击右上角编辑。'}
-                {!principlesExpanded && (project?.firstPrinciples?.length ?? 0) > 120 && (
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-[var(--cw-surface)] to-transparent" />
-                )}
               </div>
               {(project?.firstPrinciples?.length ?? 0) > 120 && (
                 <button
                   type="button"
                   onClick={() => setPrinciplesExpanded((v) => !v)}
-                  className="mt-1 inline-flex items-center gap-0.5 text-[11px] text-blue-400 hover:underline"
+                  className="group -ml-1.5 mt-2 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
                 >
-                  {principlesExpanded ? '收起' : '展开全文'}
+                  <span>{principlesExpanded ? '收起' : '展开全文'}</span>
+                  <ChevronDown
+                    className={`h-3 w-3 transition-transform duration-200 ${
+                      principlesExpanded ? 'rotate-180' : 'group-hover:translate-y-[0.5px]'
+                    }`}
+                    strokeWidth={1.75}
+                  />
                 </button>
               )}
             </div>
@@ -723,6 +734,7 @@ export const ProjectBoard: React.FC = () => {
                                       avatarKey={assigned.avatarKey}
                                       accentColor={assigned.accentColor}
                                       size={36}
+                                      working={leadRunning}
                                     />
                                   ) : (
                                     <div className="flex h-9 w-9 items-center justify-center rounded-full border border-dashed border-[var(--cw-border-strong)] text-[10px] text-[var(--cw-text-faint)]">
@@ -803,7 +815,8 @@ export const ProjectBoard: React.FC = () => {
                                             <MascotAvatar
                                               avatarKey={subRole.avatarKey}
                                               accentColor={subRole.accentColor}
-                                              size={13}
+                                              size={15}
+                                              working={subRunning}
                                             />
                                           )}
                                           <span
@@ -1001,6 +1014,7 @@ export const ProjectBoard: React.FC = () => {
                                     avatarKey={assigned.avatarKey}
                                     accentColor={assigned.accentColor}
                                     size={18}
+                                    working={g.runtimeHealth === 'active'}
                                   />
                                   <span className="truncate whitespace-nowrap">{assigned.name}</span>
                                 </span>
@@ -1134,7 +1148,7 @@ export const ProjectBoard: React.FC = () => {
           <div className="cw-glass cw-modal-pop max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl p-5 text-xs shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <FileText className="h-4 w-4 text-blue-400" />
+                <FileText className="h-4 w-4 text-[var(--cw-text-muted)]" strokeWidth={1.75} />
                 <h3 className="text-sm font-semibold">{selectedGoal.title}</h3>
               </div>
               <button onClick={() => setSelectedGoal(null)}>
@@ -1150,9 +1164,15 @@ export const ProjectBoard: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setSelectedDescExpanded((v) => !v)}
-                    className="text-blue-400 hover:underline"
+                    className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
                   >
-                    {selectedDescExpanded ? '收起' : '展开全文'}
+                    <span>{selectedDescExpanded ? '收起' : '展开全文'}</span>
+                    <ChevronDown
+                      className={`h-3 w-3 transition-transform duration-200 ${
+                        selectedDescExpanded ? 'rotate-180' : ''
+                      }`}
+                      strokeWidth={1.75}
+                    />
                   </button>
                 )}
               </div>

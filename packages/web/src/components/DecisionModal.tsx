@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -15,18 +14,33 @@ import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
 
 const RISK_LABELS: Record<Decision['riskType'], { label: string; color: string }> = {
-  normal: { label: '常规确认', color: 'bg-blue-500/15 text-blue-400' },
-  frontend_ux: { label: '前端主体验审阅', color: 'bg-pink-500/15 text-pink-400' },
-  high_risk_guard: { label: '先问清单拦截', color: 'bg-amber-500/20 text-amber-400' },
-  review_limit: { label: '审查超 2 轮裁决', color: 'bg-orange-500/20 text-orange-400' },
-  db_destructive: { label: '破坏性数据库变更', color: 'bg-rose-500/20 text-rose-400' },
+  normal: {
+    label: '常规确认',
+    color: 'border border-[var(--cw-border)] bg-[var(--cw-card-soft)] text-[var(--cw-text-muted)]',
+  },
+  frontend_ux: {
+    label: '前端体验审阅',
+    color: 'border border-[var(--cw-border)] bg-[var(--cw-card-soft)] text-[var(--cw-text-muted)]',
+  },
+  high_risk_guard: {
+    label: '先问清单拦截',
+    color: 'border border-amber-500/25 bg-amber-500/10 text-amber-500',
+  },
+  review_limit: {
+    label: '审查超 2 轮裁决',
+    color: 'border border-orange-500/25 bg-orange-500/10 text-orange-400',
+  },
+  db_destructive: {
+    label: '破坏性数据库变更',
+    color: 'border border-rose-500/25 bg-rose-500/10 text-rose-400',
+  },
 };
 
 const STATUS_LABELS: Record<Exclude<Decision['status'], 'pending'>, { label: string; color: string }> = {
-  approved: { label: '已批准', color: 'bg-emerald-500/15 text-emerald-400' },
-  revised: { label: '已回复', color: 'bg-amber-500/15 text-amber-400' },
-  rejected: { label: '已驳回', color: 'bg-rose-500/15 text-rose-400' },
-  dismissed: { label: '已忽略', color: 'bg-zinc-500/15 text-zinc-400' },
+  approved: { label: '已批准', color: 'border border-emerald-500/20 bg-emerald-500/10 text-emerald-500' },
+  revised: { label: '已回复', color: 'border border-amber-500/20 bg-amber-500/10 text-amber-500' },
+  rejected: { label: '已驳回', color: 'border border-rose-500/20 bg-rose-500/10 text-rose-400' },
+  dismissed: { label: '已忽略', color: 'border border-[var(--cw-border)] bg-[var(--cw-card-soft)] text-[var(--cw-text-faint)]' },
 };
 
 export const DecisionPopover: React.FC = () => {
@@ -139,18 +153,24 @@ export const DecisionPopover: React.FC = () => {
     <>
       <div className="cw-popover cw-modal-pop flex max-h-[52vh] w-full flex-col overflow-hidden rounded-2xl">
         {/* Compact Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--cw-border)] px-3.5 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-            <h3 className="truncate text-[12.5px] font-semibold" title={d.title}>
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--cw-border)] px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                isPending
+                  ? 'bg-amber-500 ring-[3px] ring-amber-500/18'
+                  : 'bg-[var(--cw-text-faint)]/45'
+              }`}
+            />
+            <h3 className="truncate text-[13px] font-semibold tracking-[-0.01em]" title={d.title}>
               {d.title}
             </h3>
-            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${risk.color}`}>
+            <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${risk.color}`}>
               {risk.label}
             </span>
             {resolvedBadge && (
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${resolvedBadge.color}`}
+                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${resolvedBadge.color}`}
               >
                 {resolvedBadge.label}
               </span>
@@ -237,9 +257,15 @@ export const DecisionPopover: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSummaryExpanded((v) => !v)}
-                  className="mt-0.5 text-[10.5px] text-sky-400 hover:underline"
+                  className="-ml-1 mt-1 inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
                 >
-                  {summaryExpanded ? '收起' : '展开'}
+                  <span>{summaryExpanded ? '收起' : '展开全文'}</span>
+                  <ChevronDown
+                    className={`h-3 w-3 transition-transform duration-200 ${
+                      summaryExpanded ? 'rotate-180' : ''
+                    }`}
+                    strokeWidth={1.75}
+                  />
                 </button>
               )}
             </div>

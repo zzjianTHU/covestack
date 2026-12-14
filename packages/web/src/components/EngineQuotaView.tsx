@@ -8,6 +8,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  Radio,
   RefreshCw,
   Server,
   Trash2,
@@ -66,6 +67,9 @@ export const EngineQuotaView: React.FC = () => {
     engines,
     quotas,
     workers,
+    peerWorkers,
+    openPairModal,
+    setActiveNav,
     refreshEnginesAndQuota,
     refreshRoles,
     setSetupWizardStep,
@@ -485,8 +489,12 @@ export const EngineQuotaView: React.FC = () => {
               const badge = HEALTH_BADGE[eng.healthStatus];
               const q = quotaMap.get(eng.id);
               const isCustom = !BUILTIN_ENGINE_IDS.has(eng.id);
+              const remoteWorkerId = eng.envVars?.COVE_REMOTE_WORKER_ID;
+              const isRemoteEngine = Boolean(remoteWorkerId);
+              const remoteTrust = eng.envVars?.COVE_REMOTE_TRUST_TIER;
+              const remoteNodeName = eng.envVars?.COVE_REMOTE_NODE_NAME;
               const isApiProfile = Boolean(
-                eng.envVars?.COVE_API_KEY_HINT || eng.envVars?.COVE_PROFILE_DIR
+                !isRemoteEngine && (eng.envVars?.COVE_API_KEY_HINT || eng.envVars?.COVE_PROFILE_DIR)
               );
               const keyHint = eng.envVars?.COVE_API_KEY_HINT;
               const vendor = resolveEngineVendor({
@@ -542,6 +550,16 @@ export const EngineQuotaView: React.FC = () => {
                             {isApiProfile && (
                               <span className="shrink-0 rounded-md bg-[var(--cw-active-pill)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--cw-active-pill-text)]">
                                 CLI 分身
+                              </span>
+                            )}
+
+                            {isRemoteEngine && (
+                              <span
+                                title={remoteNodeName || undefined}
+                                className="shrink-0 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-400"
+                              >
+                                {remoteTrust === 'self_24x7' ? '☁️ 24×7' : '🤝 好友'}
+                                {remoteNodeName ? ` · ${remoteNodeName}` : ''}
                               </span>
                             )}
 
@@ -607,7 +625,7 @@ export const EngineQuotaView: React.FC = () => {
                         </div>
                       </div>
 
-                      {isCustom && (
+                      {isCustom && !isRemoteEngine && (
                         <div className="flex shrink-0 items-center gap-1">
                           {confirmDeleteId === eng.id ? (
                             <>
@@ -691,51 +709,69 @@ export const EngineQuotaView: React.FC = () => {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Server className="h-4 w-4 text-emerald-500" />
-                <span className="text-sm font-semibold">调度算力节点 (Hub / WorkerNode)</span>
+                <span className="text-sm font-semibold">调度算力节点 (WorkerNodes)</span>
               </div>
-              <span className="rounded-full bg-[var(--cw-active-pill)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--cw-active-pill-text)]">
-                已解耦架构 · V2 WSS Relay 即将上线
-              </span>
+              <div className="flex items-center gap-2">
+                {peerWorkers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('remote')}
+                    className="rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)] px-2.5 py-1 text-[11px] text-[var(--cw-text-muted)] transition hover:text-[var(--cw-text)]"
+                  >
+                    已连 {peerWorkers.length} 节点 · 管理共享
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openPairModal('cli')}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-3 py-1 text-[11px] font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)]"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>接入远端 CLI</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {workers.map((w) => (
-                <div
-                  key={w.id}
-                  className="flex items-center justify-between rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)]/70 p-3"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Laptop className="h-4 w-4 text-emerald-500" />
-                    <div className="flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
-                      <span>{w.name}</span>
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                      <InfoTooltip
-                        label={`${w.name} 支持引擎`}
-                        content={<span>支持引擎：{w.capabilities.join(' · ')}</span>}
-                      />
+              {workers
+                .filter((w) => w.kind === 'local')
+                .map((w) => (
+                  <div
+                    key={w.id}
+                    className="flex items-center justify-between rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)]/70 p-3"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Laptop className="h-4 w-4 text-emerald-500" />
+                      <div className="flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
+                        <span>{w.name}</span>
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        <InfoTooltip
+                          label={`${w.name} 支持引擎`}
+                          content={<span>支持引擎：{w.capabilities.join(' · ')}</span>}
+                        />
+                      </div>
                     </div>
+                    <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-500">
+                      {w.status === 'busy' ? `运行中 (${w.activeRunCount})` : '在线待命'}
+                    </span>
                   </div>
-                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-500">
-                    {w.status === 'busy' ? `运行中 (${w.activeRunCount})` : '在线待命'}
-                  </span>
-                </div>
-              ))}
+                ))}
 
-              <div className="flex items-center justify-between gap-2.5 rounded-xl border border-dashed border-[var(--cw-border-strong)] p-3 text-[11.5px] text-[var(--cw-text-muted)]">
-                <div className="flex items-center gap-2">
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--cw-accent)]" />
-                  <span className="font-medium text-[var(--cw-text)]">
-                    24×7 服务器与远程好友节点
+              <button
+                type="button"
+                onClick={() => (peerWorkers.length > 0 ? setActiveNav('remote') : openPairModal('cli'))}
+                className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--cw-border-strong)] p-3 text-left text-[11.5px] text-[var(--cw-text-muted)] transition hover:border-[var(--cw-accent)] hover:text-[var(--cw-text)]"
+              >
+                <span className="flex items-center gap-2">
+                  <Radio className="h-3.5 w-3.5 text-sky-400" />
+                  <span>
+                    {peerWorkers.length > 0
+                      ? `已接入 ${peerWorkers.length} 台好友 / 24×7 远端节点（前往远程与中继管理）`
+                      : '接入好友或 24×7 服务器的 CLI'}
                   </span>
-                  <InfoTooltip
-                    label="远程算力节点说明"
-                    content="后续通过无状态出站 WSS Relay，即可零 Tailscale 接入 24×7 常驻 PMO 主机与沙箱隔离的好友 CLI 节点。"
-                  />
-                </div>
-                <span className="shrink-0 rounded-full bg-[var(--cw-card-soft)] px-2 py-0.5 text-[10px] text-[var(--cw-text-faint)]">
-                  Phase 2 / 3b
                 </span>
-              </div>
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+              </button>
             </div>
           </div>
         </div>

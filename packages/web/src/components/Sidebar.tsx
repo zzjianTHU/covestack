@@ -10,9 +10,12 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  Laptop,
+  Link2,
   MessageSquare,
   Pencil,
   Plus,
+  Radio,
   RotateCw,
   Settings2,
   ShieldAlert,
@@ -63,8 +66,16 @@ export const Sidebar: React.FC = () => {
     roles,
     goals,
     openIncidents,
+    activeHostId,
+    remoteHosts,
+    peerWorkers,
+    switchHost,
+    removeRemoteHostProfile,
+    openPairModal,
     showToast,
   } = useCoveStore();
+
+  const [hostMenuOpen, setHostMenuOpen] = useState(false);
 
   const [addingProject, setAddingProject] = useState(false);
   const [pickingFolder, setPickingFolder] = useState(false);
@@ -160,6 +171,7 @@ export const Sidebar: React.FC = () => {
     doneGoals.length + pmoArchivedShifts.length + archivedNonPmoSessions.length;
 
   const activeWorkerCount = workers.reduce((sum, w) => sum + w.activeRunCount, 0);
+  const onlinePeerCount = peerWorkers.filter((p) => p.status === 'online').length;
   const activeScratchSessions = scratchSessions.filter((s) => !s.archived && s.mode !== 'side_ask');
   const archivedScratchSessions = scratchSessions.filter((s) => s.archived && s.mode !== 'side_ask');
 
@@ -715,6 +727,107 @@ export const Sidebar: React.FC = () => {
 
       {/* Scrollable Finder / Codex Style Workspace Folder Tree */}
       <div className="mt-2 flex-1 space-y-2 overflow-y-auto border-t border-[var(--cw-border)]/70 px-2.5 pt-2.5 pb-2">
+        {/* Compact Multi-Node Switcher */}
+        <div className="relative flex items-center justify-between gap-1 px-1">
+          <button
+            type="button"
+            onClick={() =>
+              remoteHosts.length > 0
+                ? setHostMenuOpen((v) => !v)
+                : openPairModal('host')
+            }
+            className="inline-flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--cw-border)] bg-[var(--cw-surface)]/70 px-2 py-1 text-[11px] font-medium text-[var(--cw-text)] transition hover:border-[var(--cw-border-strong)] hover:bg-[var(--cw-surface-hover)]"
+          >
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                daemonOnline ? 'bg-emerald-400' : 'bg-rose-400'
+              }`}
+            />
+            {activeHostId === 'local' ? (
+              <>
+                <Laptop className="h-3 w-3 shrink-0 text-[var(--cw-text-muted)]" />
+                <span className="truncate">本机</span>
+              </>
+            ) : (
+              <>
+                <Radio className="h-3 w-3 shrink-0 text-sky-400" />
+                <span className="truncate">
+                  {remoteHosts.find((h) => h.id === activeHostId)?.name || '远程节点'}
+                </span>
+              </>
+            )}
+            {remoteHosts.length > 0 && (
+              <ChevronDown className="ml-auto h-3 w-3 shrink-0 text-[var(--cw-text-faint)]" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => openPairModal('cli')}
+            title="接入好友 / 24×7 远端 CLI"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--cw-border)] bg-[var(--cw-surface)]/70 px-2 py-1 text-[10.5px] font-medium text-[var(--cw-text-muted)] transition hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)]"
+          >
+            <Link2 className="h-3 w-3" />
+            <span>{onlinePeerCount > 0 ? `联机 · ${onlinePeerCount}` : '联机'}</span>
+          </button>
+
+          {hostMenuOpen && (
+            <div className="cw-popover absolute top-8 left-1 right-1 z-40 rounded-xl p-1 text-xs shadow-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setHostMenuOpen(false);
+                  void switchHost('local');
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11.5px] ${
+                  activeHostId === 'local'
+                    ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
+                    : 'hover:bg-[var(--cw-surface-hover)]'
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <Laptop className="h-3 w-3" />
+                  <span>本机工作台</span>
+                </span>
+                {activeHostId === 'local' && <Check className="h-3 w-3" />}
+              </button>
+              {remoteHosts.map((h) => (
+                <div
+                  key={h.id}
+                  className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-[11.5px] ${
+                    activeHostId === h.id
+                      ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
+                      : 'hover:bg-[var(--cw-surface-hover)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHostMenuOpen(false);
+                      void switchHost(h.id);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  >
+                    <Radio className="h-3 w-3 shrink-0 text-sky-400" />
+                    <span className="truncate">{h.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="移除该远程配置"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setHostMenuOpen(false);
+                      void removeRemoteHostProfile(h.id);
+                    }}
+                    className="rounded p-0.5 text-[var(--cw-text-faint)] hover:text-rose-400"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div className="flex items-center justify-between px-2">
           <span className="text-[11px] font-medium text-[var(--cw-text-faint)]">
             工作区 ({projects.length})
@@ -1496,13 +1609,21 @@ export const Sidebar: React.FC = () => {
           type="button"
           onClick={() =>
             setActiveNav(
-              activeNav === 'skills' || activeNav === 'engines' || activeNav === 'delivery'
+              activeNav === 'appearance' ||
+                activeNav === 'skills' ||
+                activeNav === 'engines' ||
+                activeNav === 'delivery' ||
+                activeNav === 'remote'
                 ? 'chat'
-                : 'engines'
+                : 'appearance'
             )
           }
           className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs transition ${
-            activeNav === 'skills' || activeNav === 'engines' || activeNav === 'delivery'
+            activeNav === 'appearance' ||
+            activeNav === 'skills' ||
+            activeNav === 'engines' ||
+            activeNav === 'delivery' ||
+            activeNav === 'remote'
               ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)] shadow-sm'
               : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
           }`}

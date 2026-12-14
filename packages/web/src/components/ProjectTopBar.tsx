@@ -2,16 +2,13 @@ import React, { useEffect, useState } from 'react';
 import {
   FolderOpen,
   KanbanSquare,
-  Layers,
   Lightbulb,
   MessageSquare,
-  Moon,
   MoreHorizontal,
   PanelRight,
   Rocket,
   RotateCw,
   Split,
-  Sun,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
@@ -19,10 +16,6 @@ import { MascotAvatar } from './MascotAvatar';
 
 export const ProjectTopBar: React.FC = () => {
   const {
-    theme,
-    toggleTheme,
-    surfaceStyle,
-    toggleSurfaceStyle,
     activeNav,
     setActiveNav,
     projects,
@@ -171,7 +164,8 @@ export const ProjectTopBar: React.FC = () => {
                       <MascotAvatar
                         avatarKey={subSessionRole.avatarKey}
                         accentColor={subSessionRole.accentColor}
-                        size={17}
+                        size={18}
+                        working={isSending}
                       />
                       <span>{subSessionRole.name}</span>
                     </span>
@@ -265,100 +259,72 @@ export const ProjectTopBar: React.FC = () => {
         </div>
       )}
 
-      {/* Right: Contextual Actions + Style / Theme + Right Pane */}
+      {/* Right: Contextual Actions + Right Pane */}
       <div className="flex flex-1 shrink-0 items-center justify-end gap-2">
-        <div className="cw-floating-pill relative inline-flex items-center gap-0.5 rounded-full p-1">
-          {activeNav === 'chat' && isPmoConsole && !isReadOnlyShift && (
-            <button
-              type="button"
-              onClick={() => void rotatePrimaryPmo()}
-              title="PMO 换班"
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-            >
-              <RotateCw className="h-3.5 w-3.5" />
-              <span>换班</span>
-            </button>
-          )}
+        {activeNav === 'chat' &&
+          ((isPmoConsole && !isReadOnlyShift) || isReadOnlyShift || Boolean(activeGoal)) && (
+            <div className="cw-floating-pill relative inline-flex items-center gap-0.5 rounded-full p-1">
+              {isPmoConsole && !isReadOnlyShift && (
+                <button
+                  type="button"
+                  onClick={() => void rotatePrimaryPmo()}
+                  title="PMO 换班"
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                  <span>换班</span>
+                </button>
+              )}
 
-          {activeNav === 'chat' && isReadOnlyShift && (
-            <button
-              type="button"
-              onClick={() => void openPmoConsole()}
-              className="rounded-full bg-blue-600 px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:bg-blue-500"
-            >
-              回到当班
-            </button>
-          )}
+              {isReadOnlyShift && (
+                <button
+                  type="button"
+                  onClick={() => void openPmoConsole()}
+                  className="rounded-full bg-blue-600 px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:bg-blue-500"
+                >
+                  回到当班
+                </button>
+              )}
 
-          {activeNav === 'chat' && activeGoal && (
-            <button
-              type="button"
-              title="更多任务操作"
-              onClick={() => setMoreMenuOpen((v) => !v)}
-              className="rounded-full p-1.5 text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </button>
-          )}
+              {activeGoal && (
+                <button
+                  type="button"
+                  title="更多任务操作"
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  className="rounded-full p-1.5 text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              )}
 
-          {activeNav === 'chat' &&
-            ((isPmoConsole && !isReadOnlyShift) || isReadOnlyShift || activeGoal) && (
-              <span className="mx-0.5 h-3.5 w-px bg-[var(--cw-border-strong)]" />
-            )}
-
-          <button
-            type="button"
-            onClick={toggleSurfaceStyle}
-            title={
-              surfaceStyle === 'glass'
-                ? '界面风格：玻璃拟态（点击切换极简黑白灰）'
-                : '界面风格：极简黑白灰（点击切换玻璃拟态）'
-            }
-            className={`rounded-full p-1.5 transition ${
-              surfaceStyle === 'minimal'
-                ? 'bg-[var(--cw-active-pill)] text-[var(--cw-active-pill-text)]'
-                : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleTheme}
-            title={theme === 'dark' ? '切换浅色' : '切换暗色'}
-            className="rounded-full p-1.5 text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-          >
-            {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
-
-          {moreMenuOpen && activeGoal && (
-            <div className="cw-popover absolute top-full right-0 z-30 mt-2 w-40 rounded-2xl p-1.5 text-[11.5px]">
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  void handleToggleGoalTrack();
-                }}
-                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-              >
-                <Rocket className="h-3.5 w-3.5" />
-                <span>{activeGoal.track === 'side' ? '升格为主线' : '转为支线'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  startDraftTask('side', activeGoal.id, activeProjectId);
-                }}
-                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-              >
-                <Split className="h-3.5 w-3.5" />
-                <span>拆出支线</span>
-              </button>
+              {moreMenuOpen && activeGoal && (
+                <div className="cw-popover absolute top-full right-0 z-30 mt-2 w-40 rounded-2xl p-1.5 text-[11.5px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleToggleGoalTrack();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                  >
+                    <Rocket className="h-3.5 w-3.5" />
+                    <span>{activeGoal.track === 'side' ? '升格为主线' : '转为支线'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      startDraftTask('side', activeGoal.id, activeProjectId);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                  >
+                    <Split className="h-3.5 w-3.5" />
+                    <span>拆出支线</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
-        </div>
 
         {activeNav === 'chat' && (
           <div className="cw-floating-pill inline-flex items-center rounded-full p-1">

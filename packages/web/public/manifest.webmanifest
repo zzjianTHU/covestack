@@ -1,0 +1,18 @@
+{
+  "name": "CoveStack",
+  "short_name": "CoveStack",
+  "description": "Remote CLI orchestration & decision deck",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "icons": [
+    {
+      "src": "/covestack-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

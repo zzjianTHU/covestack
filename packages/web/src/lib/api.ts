@@ -3,6 +3,7 @@ import type {
   ChatAttachment,
   ChatMessage,
   CliInjectionPreview,
+  CliSharePolicy,
   Decision,
   DeliveryDiagnostics,
   DeliveryProfile,
@@ -14,26 +15,91 @@ import type {
   GoalTrack,
   Idea,
   LoopJob,
+  NodeIdentityInfo,
+  PairingTicketInfo,
+  PairingTicketKind,
+  PeerWorkerConnection,
+  PendingPairingRequest,
+  PmoCollabMode,
   PmoIncident,
   PmoIncidentStatus,
   Project,
   ProjectBoardSnapshot,
+  ProjectMemberInfo,
+  ProjectMemberRole,
   ProjectRuleFile,
   QuestionPromptCard,
   QuotaWindowSummary,
+  RelayConfig,
+  RelayRuntimeStatus,
   RemoteChannelConfig,
   RemoteChannelId,
+  RemoteHostedJobInfo,
+  RemoteTrustTier,
   Role,
   Session,
   SkillDescriptor,
   SkillTier,
   TaskRun,
+  TransportMode,
+  TrustedDeviceInfo,
   WorkerNodeInfo,
   WorktreeDiff,
   WorktreeRecord,
 } from '@coveworker/shared';
+import {
+  getActiveRemoteHost,
+  normalizeHttpBase,
+  sharedRelayTunnel,
+} from './remote-hosts';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const remoteHost = getActiveRemoteHost();
+  if (remoteHost && !url.startsWith('/api/relay/pair/claim')) {
+    if (remoteHost.mode === 'relay') {
+      const resp = await sharedRelayTunnel.requestHttp(
+        remoteHost,
+        init?.method || 'GET',
+        url,
+        typeof init?.body === 'string' ? init.body : undefined
+      );
+      if (resp.status < 200 || resp.status >= 300) {
+        let msg = `HTTP ${resp.status}`;
+        try {
+          const errBody = JSON.parse(resp.body) as { error?: string };
+          if (errBody.error) msg = errBody.error;
+        } catch {
+          // ignore json parse error
+        }
+        throw new Error(msg);
+      }
+      return (resp.body ? JSON.parse(resp.body) : {}) as T;
+    }
+
+    if (remoteHost.directUrl) {
+      const targetUrl = `${normalizeHttpBase(remoteHost.directUrl)}${url}`;
+      const res = await fetch(targetUrl, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${remoteHost.deviceToken}`,
+          ...(init?.headers || {}),
+        },
+      });
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try {
+          const errBody = (await res.json()) as { error?: string };
+          if (errBody.error) msg = errBody.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      return (await res.json()) as T;
+    }
+  }
+
   const res = await fetch(url, {
     ...init,
     headers: {
@@ -511,4 +577,149 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+
+  getRelayStatus: () =>
+    request<{
+      identity: NodeIdentityInfo;
+      config: RelayConfig;
+      runtime: RelayRuntimeStatus;
+      pendingClaims: PendingPairingRequest[];
+      devices: TrustedDeviceInfo[];
+    }>('/api/relay/status'),
+  updateRelayConfig: (body: {
+    enabled?: boolean;
+    mode?: TransportMode;
+    relayUrl?: string;
+    relaySecret?: string | null;
+    directUrl?: string;
+  }) =>
+    request<{ config: RelayConfig; runtime: RelayRuntimeStatus }>('/api/relay/config', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  createPairingTicket: (body: {
+    kind?: PairingTicketKind;
+    projectId?: string | null;
+    ttlSec?: number;
+    suggestedRole?: ProjectMemberRole;
+    dailyRunLimit?: number | null;
+    dailyTokenLimit?: number | null;
+  }) =>
+    request<PairingTicketInfo>('/api/relay/pair/ticket', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  resolvePairingClaim: (body: {
+    claimId: string;
+    approve: boolean;
+    displayName?: string;
+    role?: ProjectMemberRole;
+  }) =>
+    request<{
+      ok: boolean;
+      approved: boolean;
+      device?: TrustedDeviceInfo;
+      deviceToken?: string;
+    }>('/api/relay/pair/resolve', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getTrustedDevices: () => request<TrustedDeviceInfo[]>('/api/relay/devices'),
+  revokeDevice: (deviceId: string, reason?: string) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/relay/devices/${encodeURIComponent(deviceId)}/revoke`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ),
+  revokeAllDevices: () =>
+    request<{ ok: boolean; revokedCount: number }>('/api/relay/devices/revoke-all', {
+      method: 'POST',
+    }),
+  getProjectMembers: (projectId: string) =>
+    request<ProjectMemberInfo[]>(`/api/projects/${encodeURIComponent(projectId)}/members`),
+  updateProjectMemberRole: (projectId: string, peerPubkey: string, role: ProjectMemberRole) =>
+    request<{ ok: boolean; members: ProjectMemberInfo[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(peerPubkey)}`,
+      { method: 'PATCH', body: JSON.stringify({ role }) }
+    ),
+  removeProjectMember: (projectId: string, peerPubkey: string) =>
+    request<{ ok: boolean; members: ProjectMemberInfo[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(peerPubkey)}`,
+      { method: 'DELETE' }
+    ),
+  getProjectCollabSettings: (projectId: string) =>
+    request<{ pmoCollabMode: PmoCollabMode }>(
+      `/api/projects/${encodeURIComponent(projectId)}/collab-settings`
+    ),
+  updateProjectCollabSettings: (projectId: string, pmoCollabMode: PmoCollabMode) =>
+    request<{ pmoCollabMode: PmoCollabMode }>(
+      `/api/projects/${encodeURIComponent(projectId)}/collab-settings`,
+      { method: 'PATCH', body: JSON.stringify({ pmoCollabMode }) }
+    ),
+
+  getSharePolicy: () => request<CliSharePolicy | null>('/api/relay/share-policy'),
+  updateSharePolicy: (
+    body: Partial<
+      Pick<
+        CliSharePolicy,
+        | 'enabled'
+        | 'trustTier'
+        | 'sharedEngineIds'
+        | 'maxConcurrentJobs'
+        | 'defaultDailyRunLimit'
+        | 'defaultDailyTokenLimit'
+      >
+    >
+  ) =>
+    request<CliSharePolicy>('/api/relay/share-policy', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  instantShareCli: (body?: {
+    trustTier?: RemoteTrustTier;
+    label?: string;
+    expiresInHours?: number;
+  }) =>
+    request<{
+      mode: 'relay' | 'direct';
+      shareUrl: string;
+      expiresAt: number | null;
+      offersCount: number;
+      policy: CliSharePolicy;
+      lanBound: boolean;
+      detectedAddress: string;
+      listenPort: number;
+    }>('/api/relay/instant-share', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  getHostedJobs: () => request<RemoteHostedJobInfo[]>('/api/relay/hosted-jobs'),
+  stopHostedJob: (runId: string) =>
+    request<{ ok: boolean; runId: string }>(
+      `/api/relay/hosted-jobs/${encodeURIComponent(runId)}/stop`,
+      { method: 'POST' }
+    ),
+  getPeerWorkers: () => request<PeerWorkerConnection[]>('/api/relay/peer-workers'),
+  connectPeerWorker: (body: {
+    name: string;
+    pairUrl?: string;
+    mode?: TransportMode;
+    trustTier?: RemoteTrustTier;
+    relayUrl?: string;
+    relaySecret?: string;
+    directUrl?: string;
+    roomId?: string;
+    deviceToken?: string;
+  }) =>
+    request<PeerWorkerConnection>('/api/relay/peer-workers/connect', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  removePeerWorker: (id: string) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/relay/peer-workers/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
 };

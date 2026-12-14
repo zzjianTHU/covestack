@@ -3,6 +3,7 @@ import type {
   AppUpdateState,
   ChatAttachment,
   ChatMessage,
+  CliSharePolicy,
   Decision,
   DeliveryRun,
   EngineConfig,
@@ -11,12 +12,18 @@ import type {
   GoalTrack,
   Idea,
   LoopJob,
+  NodeIdentityInfo,
+  PeerWorkerConnection,
+  PendingPairingRequest,
   PlanItem,
   PmoIncident,
   Project,
   ProjectRuleFile,
   QuotaWindowSummary,
+  RelayConfig,
+  RelayRuntimeStatus,
   RemoteChannelConfig,
+  RemoteHostedJobInfo,
   Role,
   ServerWsEvent,
   Session,
@@ -25,15 +32,45 @@ import type {
   SubagentTraceInfo,
   TaskRun,
   TraceStep,
+  TrustedDeviceInfo,
   WorkerNodeInfo,
   WorktreeRecord,
 } from '@coveworker/shared';
 import { api } from '../lib/api';
+import {
+  getActiveHostId,
+  listRemoteHosts,
+  normalizeWsBase,
+  type RemoteHostProfile,
+  removeRemoteHost,
+  saveRemoteHost,
+  setActiveHostId,
+  sharedRelayTunnel,
+  subscribeRelayEvents,
+} from '../lib/remote-hosts';
 
-export type NavTab = 'chat' | 'board' | 'ideas' | 'roles' | 'skills' | 'engines' | 'delivery';
+export type NavTab =
+  | 'chat'
+  | 'board'
+  | 'ideas'
+  | 'roles'
+  | 'appearance'
+  | 'skills'
+  | 'engines'
+  | 'delivery'
+  | 'remote';
 export type RightPaneTab = 'overview' | 'review' | 'side_ask';
-export type SurfaceStyle = 'glass' | 'minimal';
+export type SurfaceStyle = 'starship' | 'glass' | 'minimal';
+export type GenieTheme = 'astronaut' | 'plush';
 export const SCRATCH_PROJECT_ID = 'proj-scratch';
+
+function readInitialSurfaceStyle(): SurfaceStyle {
+  const saved = localStorage.getItem('covestack-surface-style');
+  if (saved === 'glass' || saved === 'minimal' || saved === 'starship') {
+    return saved;
+  }
+  return 'starship';
+}
 
 function formatUpdateApiError(err: unknown, fallback: string): string {
   const msg = err instanceof Error ? err.message : fallback;
@@ -100,6 +137,7 @@ export interface GoalActivityEntry {
 interface CoveState {
   theme: 'dark' | 'light';
   surfaceStyle: SurfaceStyle;
+  genieTheme: GenieTheme;
   activeNav: NavTab;
   rightPaneOpen: boolean;
   rightPaneTab: RightPaneTab;
@@ -151,10 +189,27 @@ interface CoveState {
   pendingUpdateReload: boolean;
   lastNotifiedRemoteCommit: string | null;
 
+  activeHostId: string;
+  remoteHosts: RemoteHostProfile[];
+  pairModalOpen: boolean;
+  pairModalIntent: 'cli' | 'host';
+  relayIdentity: NodeIdentityInfo | null;
+  relayConfig: RelayConfig | null;
+  relayRuntime: RelayRuntimeStatus | null;
+  pendingPairingClaims: PendingPairingRequest[];
+  trustedDevices: TrustedDeviceInfo[];
+  sharePolicy: CliSharePolicy | null;
+  peerWorkers: PeerWorkerConnection[];
+  hostedJobs: RemoteHostedJobInfo[];
+  hostedJobLogs: Record<string, { text: string; steps: TraceStep[] }>;
+  spectatingRunId: string | null;
+
   setTheme: (t: 'dark' | 'light') => void;
   toggleTheme: () => void;
   setSurfaceStyle: (s: SurfaceStyle) => void;
   toggleSurfaceStyle: () => void;
+  setGenieTheme: (t: GenieTheme) => void;
+  toggleGenieTheme: () => void;
   setActiveNav: (tab: NavTab) => void;
   setRightPaneOpen: (open: boolean) => void;
   setRightPaneTab: (tab: RightPaneTab) => void;
@@ -165,6 +220,14 @@ interface CoveState {
   setActiveDecisionModal: (d: Decision | null) => void;
   setEditingRole: (r: Role | null) => void;
   setCreatingRole: (v: boolean) => void;
+  setPairModalOpen: (open: boolean) => void;
+  openPairModal: (intent?: 'cli' | 'host') => void;
+  setSpectatingRunId: (runId: string | null) => void;
+  stopHostedJob: (runId: string) => Promise<void>;
+  switchHost: (hostId: string) => Promise<void>;
+  addRemoteHost: (profile: RemoteHostProfile) => Promise<void>;
+  removeRemoteHostProfile: (id: string) => Promise<void>;
+  refreshRelayState: () => Promise<void>;
 
   bootstrap: () => Promise<void>;
   selectProject: (projectId: string) => Promise<void>;
@@ -234,8 +297,9 @@ interface CoveState {
 
 export const useCoveStore = create<CoveState>((set, get) => ({
   theme: (localStorage.getItem('cove-theme') as 'dark' | 'light') || 'light',
-  surfaceStyle:
-    localStorage.getItem('covestack-surface-style') === 'minimal' ? 'minimal' : 'glass',
+  surfaceStyle: readInitialSurfaceStyle(),
+  genieTheme:
+    localStorage.getItem('covestack-genie-theme') === 'plush' ? 'plush' : 'astronaut',
   activeNav: 'chat',
   rightPaneOpen: false,
   rightPaneTab: 'overview',
@@ -283,6 +347,27 @@ export const useCoveStore = create<CoveState>((set, get) => ({
   pendingUpdateReload: false,
   lastNotifiedRemoteCommit: null,
 
+  activeHostId: getActiveHostId(),
+  remoteHosts: listRemoteHosts(),
+  pairModalOpen:
+    typeof window !== 'undefined' &&
+    Boolean(new URLSearchParams(window.location.search).get('ticket')),
+  pairModalIntent:
+    typeof window !== 'undefined' &&
+    Boolean(new URLSearchParams(window.location.search).get('ticket'))
+      ? 'host'
+      : 'cli',
+  relayIdentity: null,
+  relayConfig: null,
+  relayRuntime: null,
+  pendingPairingClaims: [],
+  trustedDevices: [],
+  sharePolicy: null,
+  peerWorkers: [],
+  hostedJobs: [],
+  hostedJobLogs: {},
+  spectatingRunId: null,
+
   setSetupWizardStep: (step) => set({ setupWizardStep: step }),
 
   setTheme: (t) => {
@@ -300,8 +385,19 @@ export const useCoveStore = create<CoveState>((set, get) => ({
     set({ surfaceStyle: s });
   },
   toggleSurfaceStyle: () => {
-    const next: SurfaceStyle = get().surfaceStyle === 'glass' ? 'minimal' : 'glass';
+    const order: SurfaceStyle[] = ['starship', 'glass', 'minimal'];
+    const idx = order.indexOf(get().surfaceStyle);
+    const next = order[(idx + 1) % order.length];
     get().setSurfaceStyle(next);
+  },
+  setGenieTheme: (t) => {
+    localStorage.setItem('covestack-genie-theme', t);
+    document.documentElement.setAttribute('data-genie-theme', t);
+    set({ genieTheme: t });
+  },
+  toggleGenieTheme: () => {
+    const next: GenieTheme = get().genieTheme === 'astronaut' ? 'plush' : 'astronaut';
+    get().setGenieTheme(next);
   },
   setActiveNav: (tab) => set({ activeNav: tab }),
   setRightPaneOpen: (open) => set({ rightPaneOpen: open }),
@@ -322,10 +418,103 @@ export const useCoveStore = create<CoveState>((set, get) => ({
   setActiveDecisionModal: (d) => set({ activeDecisionModal: d }),
   setEditingRole: (r) => set({ editingRole: r }),
   setCreatingRole: (v) => set({ creatingRole: v }),
+  setPairModalOpen: (open) => set({ pairModalOpen: open }),
+  openPairModal: (intent = 'cli') => set({ pairModalOpen: true, pairModalIntent: intent }),
+  setSpectatingRunId: (runId) => set({ spectatingRunId: runId }),
+  stopHostedJob: async (runId) => {
+    try {
+      await api.stopHostedJob(runId);
+      const hostedJobs = await api.getHostedJobs().catch(() => get().hostedJobs);
+      set({ hostedJobs });
+      get().showToast('已终止远端执行任务');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '终止任务失败');
+    }
+  },
+
+  refreshRelayState: async () => {
+    const [statusRes, policyRes, peersRes, jobsRes] = await Promise.allSettled([
+      api.getRelayStatus(),
+      api.getSharePolicy(),
+      api.getPeerWorkers(),
+      api.getHostedJobs(),
+    ]);
+    const patch: Partial<CoveState> = {};
+    if (statusRes.status === 'fulfilled') {
+      patch.relayIdentity = statusRes.value.identity;
+      patch.relayConfig = statusRes.value.config;
+      patch.relayRuntime = statusRes.value.runtime;
+      patch.pendingPairingClaims = statusRes.value.pendingClaims;
+      patch.trustedDevices = statusRes.value.devices;
+    }
+    if (policyRes.status === 'fulfilled') {
+      patch.sharePolicy = policyRes.value;
+    }
+    if (peersRes.status === 'fulfilled') {
+      patch.peerWorkers = peersRes.value;
+    }
+    if (jobsRes.status === 'fulfilled') {
+      patch.hostedJobs = jobsRes.value;
+    }
+    if (Object.keys(patch).length > 0) {
+      set(patch);
+    }
+  },
+
+  switchHost: async (hostId) => {
+    sharedRelayTunnel.close();
+    setActiveHostId(hostId);
+    set({
+      activeHostId: hostId || 'local',
+      projects: [],
+      goals: [],
+      dependencies: [],
+      ideas: [],
+      decisions: [],
+      worktrees: [],
+      sessions: [],
+      scratchSessions: [],
+      messagesBySession: {},
+      streamingBySession: {},
+      planBySession: {},
+      relayIdentity: null,
+      relayConfig: null,
+      relayRuntime: null,
+      pendingPairingClaims: [],
+      trustedDevices: [],
+      sharePolicy: null,
+      peerWorkers: [],
+      hostedJobs: [],
+      hostedJobLogs: {},
+      spectatingRunId: null,
+    });
+    await get().bootstrap();
+    const label =
+      hostId === 'local'
+        ? '已切换至本机工作台'
+        : `已切换至远程节点：${get().remoteHosts.find((h) => h.id === hostId)?.name || '远程主机'}`;
+    get().showToast(label);
+  },
+
+  addRemoteHost: async (profile) => {
+    const next = saveRemoteHost(profile);
+    set({ remoteHosts: next });
+    await get().switchHost(profile.id);
+  },
+
+  removeRemoteHostProfile: async (id) => {
+    const wasActive = get().activeHostId === id;
+    const next = removeRemoteHost(id);
+    set({ remoteHosts: next });
+    if (wasActive) {
+      await get().switchHost('local');
+    }
+  },
 
   bootstrap: async () => {
     document.documentElement.setAttribute('data-theme', get().theme);
     document.documentElement.setAttribute('data-style', get().surfaceStyle);
+    document.documentElement.setAttribute('data-genie-theme', get().genieTheme);
     set({ loading: true });
     try {
       const [projects, roles, engines, quotas, workers, channels, appUpdate, scratchSessions] =
@@ -359,6 +548,21 @@ export const useCoveStore = create<CoveState>((set, get) => ({
         daemonOnline: true,
       });
       await get().selectProject(activeProjectId);
+      void get().refreshRelayState();
+      if (typeof window !== 'undefined') {
+        const sp = new URLSearchParams(window.location.search);
+        const deepProject = sp.get('project');
+        if (deepProject && projects.some((p) => p.id === deepProject) && deepProject !== activeProjectId) {
+          await get().selectProject(deepProject);
+        }
+        const deepDecision = sp.get('decision');
+        if (deepDecision) {
+          const foundDec = get().decisions.find((d) => d.id === deepDecision);
+          if (foundDec) {
+            set({ activeDecisionModal: foundDec });
+          }
+        }
+      }
     } catch (err) {
       set({ daemonOnline: false });
       get().showToast(err instanceof Error ? err.message : '连接 Daemon 失败');
@@ -1027,42 +1231,14 @@ export const useCoveStore = create<CoveState>((set, get) => ({
   },
 
   connectWs: () => {
-    let closed = false;
-    let hasDisconnected = false;
-    let ws: WebSocket | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    const hostId = get().activeHostId;
+    const remoteHost =
+      hostId && hostId !== 'local'
+        ? get().remoteHosts.find((h) => h.id === hostId) ?? null
+        : null;
 
-    const connect = () => {
-      if (closed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-
-      ws.onopen = () => {
-        set({ daemonOnline: true });
-        if (hasDisconnected) {
-          hasDisconnected = false;
-          if (get().pendingUpdateReload) {
-            set({ pendingUpdateReload: false });
-            setTimeout(() => window.location.reload(), 250);
-            return;
-          }
-          set({ streamingBySession: {}, sendingSessionIds: {} });
-          void get().selectProject(get().activeProjectId);
-          void get().refreshUpdateState();
-        }
-      };
-      ws.onclose = () => {
-        if (!closed) {
-          hasDisconnected = true;
-          set({ daemonOnline: false });
-          reconnectTimer = setTimeout(connect, get().pendingUpdateReload ? 1200 : 2500);
-        }
-      };
-
-      ws.onmessage = (ev) => {
-        try {
-          const event = JSON.parse(String(ev.data)) as ServerWsEvent;
-          switch (event.type) {
+    const handleServerEvent = (event: ServerWsEvent) => {
+      switch (event.type) {
             case 'run:delta': {
               const { runId, sessionId, goalId, roleId, delta } = event.payload;
               set((s) => {
@@ -1340,7 +1516,132 @@ export const useCoveStore = create<CoveState>((set, get) => ({
               void get().refreshBoard();
               break;
             }
+            case 'relay:status':
+              set({ relayRuntime: event.payload.status });
+              break;
+            case 'pairing:pending': {
+              const claim = event.payload.claim;
+              set((s) => ({
+                pendingPairingClaims: [
+                  claim,
+                  ...s.pendingPairingClaims.filter((c) => c.claimId !== claim.claimId),
+                ],
+              }));
+              get().showToast(`新设备请求配对：${claim.displayName}`);
+              break;
+            }
+            case 'pairing:resolved': {
+              const cid = event.payload.claimId;
+              set((s) => ({
+                pendingPairingClaims: s.pendingPairingClaims.filter((c) => c.claimId !== cid),
+              }));
+              break;
+            }
+            case 'device:updated':
+              set({ trustedDevices: event.payload.devices });
+              break;
+            case 'peer_workers:updated':
+              set({ peerWorkers: event.payload.peers });
+              void api
+                .getEngines()
+                .then((engines) => set({ engines }))
+                .catch(() => {});
+              break;
+            case 'remote_job:updated': {
+              const incoming = event.payload.job;
+              const prevExisting = get().hostedJobs.find((j) => j.runId === incoming.runId);
+              set((s) => ({
+                hostedJobs: [
+                  incoming,
+                  ...s.hostedJobs.filter((j) => j.runId !== incoming.runId),
+                ].slice(0, 20),
+              }));
+              if (!prevExisting && incoming.status === 'running') {
+                get().showToast(`远端调用：${incoming.callerName} · ${incoming.engineId}`);
+              }
+              break;
+            }
+            case 'remote_job:delta': {
+              const { runId, delta, trace } = event.payload;
+              set((s) => {
+                const cur = s.hostedJobLogs[runId] ?? { text: '', steps: [] };
+                const nextText = delta
+                  ? (cur.text + delta).slice(-24_000)
+                  : cur.text;
+                const nextSteps = trace
+                  ? [...cur.steps, trace].slice(-80)
+                  : cur.steps;
+                return {
+                  hostedJobLogs: {
+                    ...s.hostedJobLogs,
+                    [runId]: { text: nextText, steps: nextSteps },
+                  },
+                };
+              });
+              break;
+            }
           }
+    };
+
+    if (remoteHost?.mode === 'relay') {
+      return subscribeRelayEvents({
+        host: remoteHost,
+        onOpen: () => set({ daemonOnline: true }),
+        onClose: () => set({ daemonOnline: false }),
+        onEvent: handleServerEvent,
+        onRevoked: (reason) => {
+          get().showToast(reason);
+          void get().switchHost('local');
+        },
+      });
+    }
+
+    let closed = false;
+    let hasDisconnected = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = () => {
+      if (closed) return;
+      if (remoteHost?.mode === 'direct' && remoteHost.directUrl) {
+        const wsBase = normalizeWsBase(remoteHost.directUrl);
+        ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(remoteHost.deviceToken)}`);
+      } else {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      }
+
+      ws.onopen = () => {
+        set({ daemonOnline: true });
+        if (hasDisconnected) {
+          hasDisconnected = false;
+          if (get().pendingUpdateReload) {
+            set({ pendingUpdateReload: false });
+            setTimeout(() => window.location.reload(), 250);
+            return;
+          }
+          set({ streamingBySession: {}, sendingSessionIds: {} });
+          void get().selectProject(get().activeProjectId);
+          void get().refreshUpdateState();
+        }
+      };
+      ws.onclose = (ev) => {
+        if (ev.code === 4001) {
+          closed = true;
+          get().showToast('当前远程设备权限已被吊销，已切回本机');
+          void get().switchHost('local');
+          return;
+        }
+        if (!closed) {
+          hasDisconnected = true;
+          set({ daemonOnline: false });
+          reconnectTimer = setTimeout(connect, get().pendingUpdateReload ? 1200 : 2500);
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          handleServerEvent(JSON.parse(String(ev.data)) as ServerWsEvent);
         } catch {
           // ignore malformed event
         }

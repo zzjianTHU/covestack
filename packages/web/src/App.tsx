@@ -1,26 +1,45 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Cpu, FolderGit2, MessageSquare, Moon, Plus, Rocket, Search, Settings2, Sparkles, Sun } from 'lucide-react';
+import { ArrowLeft, Cpu, FolderGit2, MessageSquare, Palette, Plus, Radio, Rocket, Search, Settings2, Sparkles } from 'lucide-react';
 import { useCoveStore } from './store/useCoveStore';
 import { AmbientBackground } from './components/AmbientBackground';
+import { AppearanceView } from './components/AppearanceView';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { DecisionModal } from './components/DecisionModal';
 import { DeliveryProfileView } from './components/DeliveryProfileView';
 import { EngineQuotaView } from './components/EngineQuotaView';
+import { HostedJobSpectator } from './components/HostedJobSpectator';
 import { IdeaInbox } from './components/IdeaInbox';
+import { MobilePwaShell } from './components/MobilePwaShell';
 import { OnboardingWizardModal } from './components/OnboardingWizardModal';
+import { PairConnectModal } from './components/PairConnectModal';
 import { ProjectBoard } from './components/ProjectBoard';
 import { ProjectTopBar } from './components/ProjectTopBar';
+import { RemoteRelayView } from './components/RemoteRelayView';
 import { RightContextPane } from './components/RightContextPane';
 import { RoleBadgeWall } from './components/RoleBadgeWall';
 import { Sidebar } from './components/Sidebar';
 import { SkillsView } from './components/SkillsView';
 
+function useIsMobileViewport(): boolean {
+  const check = () => {
+    if (typeof window === 'undefined') return false;
+    if (new URLSearchParams(window.location.search).get('mobile') === '1') return true;
+    return window.matchMedia('(max-width: 767px)').matches;
+  };
+  const [isMobile, setIsMobile] = useState(check);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = () => setIsMobile(check());
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return isMobile;
+}
+
 export const App: React.FC = () => {
   const {
     theme,
-    toggleTheme,
     surfaceStyle,
-    setSurfaceStyle,
     activeNav,
     setActiveNav,
     sessions,
@@ -34,19 +53,28 @@ export const App: React.FC = () => {
     selectProject,
     startDraftTask,
     toast,
+    activeHostId,
     bootstrap,
     connectWs,
   } = useCoveStore();
+  const isMobilePwa = useIsMobileViewport();
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
   const isSettingsTab =
-    activeNav === 'engines' || activeNav === 'skills' || activeNav === 'delivery';
+    activeNav === 'appearance' ||
+    activeNav === 'engines' ||
+    activeNav === 'skills' ||
+    activeNav === 'delivery' ||
+    activeNav === 'remote';
 
   useEffect(() => {
     void bootstrap();
+  }, [bootstrap]);
+
+  useEffect(() => {
     const disconnect = connectWs();
     return disconnect;
-  }, [bootstrap, connectWs]);
+  }, [connectWs, activeHostId]);
 
   useEffect(() => {
     if (loading || engines.length === 0) return;
@@ -112,10 +140,13 @@ export const App: React.FC = () => {
         />
       )}
 
-      <div className="relative z-10 flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <Sidebar />
+      {isMobilePwa ? (
+        <MobilePwaShell />
+      ) : (
+        <div className="relative z-10 flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <Sidebar />
 
-        <main className="flex min-w-0 flex-1 overflow-hidden">
+          <main className="flex min-w-0 flex-1 overflow-hidden">
           {(activeNav === 'chat' || activeNav === 'board' || activeNav === 'ideas') && (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <ProjectTopBar />
@@ -145,48 +176,16 @@ export const App: React.FC = () => {
             </div>
           )}
           {isSettingsTab && (
-            <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cw-bg)]">
+            <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cw-bg)]/80 backdrop-blur-md">
               <div
                 data-tauri-drag-region
-                className="flex shrink-0 items-center justify-between border-b border-[var(--cw-border)] bg-[var(--cw-bg)] px-6 py-3"
+                className="flex shrink-0 items-center justify-between border-b border-[var(--cw-border)] bg-[var(--cw-surface)]/65 px-6 py-3 backdrop-blur-md"
               >
                 <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--cw-text)]">
                   <Settings2 className="h-4 w-4 text-[var(--cw-text-muted)]" />
                   <span>设置</span>
                 </span>
                 <div className="flex items-center gap-2">
-                  <div className="inline-flex items-center rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setSurfaceStyle('glass')}
-                      className={`rounded-full px-2.5 py-1 transition ${
-                        surfaceStyle === 'glass'
-                          ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
-                          : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
-                      }`}
-                    >
-                      玻璃拟态
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSurfaceStyle('minimal')}
-                      className={`rounded-full px-2.5 py-1 transition ${
-                        surfaceStyle === 'minimal'
-                          ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
-                          : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
-                      }`}
-                    >
-                      极简黑白灰
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={toggleTheme}
-                    title={theme === 'dark' ? '切换浅色' : '切换暗色'}
-                    className="rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] p-1.5 text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-                  >
-                    {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                  </button>
                   <button
                     type="button"
                     onClick={() => setActiveNav('chat')}
@@ -201,9 +200,11 @@ export const App: React.FC = () => {
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <aside className="w-48 shrink-0 space-y-1 border-r border-[var(--cw-border)] p-3">
                   {[
+                    { id: 'appearance' as const, label: '外观主题', icon: <Palette className="h-3.5 w-3.5" /> },
                     { id: 'engines' as const, label: 'CLI 引擎', icon: <Cpu className="h-3.5 w-3.5" /> },
                     { id: 'skills' as const, label: '技能库', icon: <Sparkles className="h-3.5 w-3.5" /> },
                     { id: 'delivery' as const, label: '交付配置', icon: <Rocket className="h-3.5 w-3.5" /> },
+                    { id: 'remote' as const, label: '远程与中继', icon: <Radio className="h-3.5 w-3.5" /> },
                   ].map((tab) => (
                     <button
                       key={tab.id}
@@ -222,18 +223,23 @@ export const App: React.FC = () => {
                 </aside>
 
                 <div className="min-w-0 flex-1 overflow-hidden">
+                  {activeNav === 'appearance' && <AppearanceView />}
                   {activeNav === 'engines' && <EngineQuotaView />}
                   {activeNav === 'skills' && <SkillsView />}
                   {activeNav === 'delivery' && <DeliveryProfileView />}
+                  {activeNav === 'remote' && <RemoteRelayView />}
                 </div>
               </div>
             </div>
           )}
-        </main>
-      </div>
+          </main>
+        </div>
+      )}
 
       <DecisionModal />
       <OnboardingWizardModal />
+      <PairConnectModal />
+      <HostedJobSpectator />
 
       {cmdOpen && (
         <div
@@ -325,7 +331,7 @@ export const App: React.FC = () => {
       )}
 
       {toast && (
-        <div className="cw-floating-pill fixed top-5 left-1/2 z-50 -translate-x-1/2 rounded-full px-4 py-1.5 text-xs font-medium">
+        <div className="cw-floating-pill fixed right-5 bottom-5 z-50 rounded-full px-4 py-1.5 text-xs font-medium shadow-lg">
           {toast}
         </div>
       )}

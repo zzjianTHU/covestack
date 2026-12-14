@@ -1,17 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Circle,
   FileText,
   FolderGit2,
   GitBranch,
   GitMerge,
   HelpCircle,
+  Info,
   Lightbulb,
   MessageSquare,
   Pause,
@@ -40,6 +43,66 @@ interface SlashMenuItem {
   description: string;
   source: string;
   insertText?: string;
+}
+
+type SystemNoticeTone = 'error' | 'warning' | 'success' | 'info';
+
+const LEADING_STATUS_EMOJI_RE = /^(?:⚠️|⚠|✅|📋|⏸️|⏸|⚡|🚨|🔄|❌|ℹ️|ℹ)\s*/u;
+
+function parseSystemNotice(msg: ChatMessage): {
+  tone: SystemNoticeTone;
+  cleanContent: string;
+  headline?: string;
+  detail?: string;
+} {
+  const raw = (msg.content || '').trim();
+  const emojiMatch = raw.match(LEADING_STATUS_EMOJI_RE);
+  const leadingEmoji = emojiMatch ? emojiMatch[0].trim() : '';
+  const cleanContent = emojiMatch ? raw.slice(emojiMatch[0].length).trim() : raw;
+  const kind = typeof msg.metadata?.kind === 'string' ? msg.metadata.kind : '';
+
+  let tone: SystemNoticeTone = 'info';
+  if (
+    kind === 'chat_error' ||
+    kind === 'subagent_error' ||
+    kind === 'pmo_wake_error' ||
+    leadingEmoji === '🚨' ||
+    leadingEmoji === '❌' ||
+    ((leadingEmoji === '⚠️' || leadingEmoji === '⚠') &&
+      /失败|错误|异常|冲突|超时|timeout|failed|error/i.test(cleanContent))
+  ) {
+    tone = 'error';
+  } else if (
+    kind === 'stale_stages_notice' ||
+    kind === 'pmo_wake_throttled' ||
+    kind === 'auto_resume_exhausted' ||
+    leadingEmoji === '⚠️' ||
+    leadingEmoji === '⚠' ||
+    leadingEmoji === '⏸️' ||
+    leadingEmoji === '⏸'
+  ) {
+    tone = 'warning';
+  } else if (leadingEmoji === '✅') {
+    tone = 'success';
+  }
+
+  if (
+    (tone === 'error' || tone === 'warning') &&
+    !cleanContent.includes('\n') &&
+    !/[*`[\]#]/.test(cleanContent)
+  ) {
+    const sepMatch = cleanContent.match(/^([^：:]{2,28})[：:]\s*(.+)$/);
+    if (sepMatch) {
+      return {
+        tone,
+        cleanContent,
+        headline: sepMatch[1].trim(),
+        detail: sepMatch[2].trim(),
+      };
+    }
+  }
+
+  return { tone, cleanContent };
 }
 
 const BUILTIN_SLASH_COMMANDS: SlashMenuItem[] = [
@@ -644,19 +707,27 @@ export const ChatWorkspace: React.FC = () => {
     if (isHandoffAnchor) {
       const open = Boolean(expandedAnchors[msg.id]);
       return (
-        <div key={msg.id} className="flex flex-col items-center">
-          <button
-            type="button"
-            onClick={() => setExpandedAnchors((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cw-card-soft)] px-3.5 py-1 text-[11px] text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
-          >
-            <RotateCw className="h-3 w-3 text-blue-400" />
-            <span>PMO 换班锚点交接</span>
-            {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          </button>
+        <div key={msg.id} className="flex flex-col items-center py-0.5">
+          <div className="flex w-full max-w-md items-center justify-center gap-3">
+            <span className="h-px flex-1 bg-[var(--cw-border)]" />
+            <button
+              type="button"
+              onClick={() => setExpandedAnchors((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+            >
+              <RotateCw className="h-3 w-3 opacity-75" strokeWidth={1.75} />
+              <span>PMO 换班锚点交接</span>
+              {open ? (
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              ) : (
+                <ChevronRight className="h-3 w-3 opacity-70" />
+              )}
+            </button>
+            <span className="h-px flex-1 bg-[var(--cw-border)]" />
+          </div>
           {open && (
-            <div className="cw-soft-card mt-2 w-full max-w-2xl px-4 py-3 text-xs text-[var(--cw-text-muted)]">
-              <MarkdownContent content={msg.content} className="text-xs" />
+            <div className="mt-2 w-full max-w-2xl rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)] px-4 py-3 text-xs text-[var(--cw-text-muted)]">
+              <MarkdownContent content={msg.content} className="cw-markdown-muted text-xs" />
             </div>
           )}
         </div>
@@ -669,24 +740,27 @@ export const ChatWorkspace: React.FC = () => {
       const sourceSessionId =
         typeof msg.metadata?.sourceSessionId === 'string' ? msg.metadata.sourceSessionId : '';
       const isError = severity === 'error';
+      const { cleanContent } = parseSystemNotice(msg);
       return (
-        <div key={msg.id} className="flex justify-center">
+        <div key={msg.id} className="flex justify-start pl-1">
           <div
-            className={`w-full max-w-2xl rounded-2xl border px-4 py-3 text-xs ${
+            className={`w-full max-w-2xl rounded-xl border px-3.5 py-2.5 text-xs ${
               isError
-                ? 'border-rose-500/35 bg-rose-500/10 text-[var(--cw-text)]'
-                : 'border-amber-500/35 bg-amber-500/10 text-[var(--cw-text)]'
+                ? 'border-rose-500/20 bg-rose-500/[0.04]'
+                : 'border-[var(--cw-border-strong)] bg-[var(--cw-surface)]'
             }`}
           >
             <div className="flex items-start justify-between gap-3">
-              <div className="flex min-w-0 items-start gap-2">
-                <AlertTriangle
-                  className={`mt-0.5 h-4 w-4 shrink-0 ${
-                    isError ? 'text-rose-400' : 'text-amber-400'
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span
+                  className={`mt-[5px] h-2 w-2 shrink-0 rounded-full ${
+                    isError
+                      ? 'bg-rose-500 ring-[3px] ring-rose-500/18'
+                      : 'bg-amber-500 ring-[3px] ring-amber-500/18'
                   }`}
                 />
                 <div className="min-w-0 flex-1 leading-relaxed">
-                  <MarkdownContent content={msg.content} className="text-xs" />
+                  <MarkdownContent content={cleanContent} className="text-[12px]" />
                 </div>
               </div>
               {(goalId || sourceSessionId) && (
@@ -699,9 +773,13 @@ export const ChatWorkspace: React.FC = () => {
                       void selectSession(sourceSessionId);
                     }
                   }}
-                  className="shrink-0 rounded-full border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)]"
+                  className="group inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--cw-border-strong)] bg-[var(--cw-card-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)]"
                 >
-                  进入该任务舱 →
+                  <span>进入任务舱</span>
+                  <ChevronRight
+                    className="h-3 w-3 text-[var(--cw-text-muted)] transition-transform duration-150 group-hover:translate-x-0.5"
+                    strokeWidth={2}
+                  />
                 </button>
               )}
             </div>
@@ -711,20 +789,110 @@ export const ChatWorkspace: React.FC = () => {
     }
 
     if (msg.metadata?.kind === 'auto_resume_notice') {
+      const { cleanContent } = parseSystemNotice(msg);
       return (
-        <div key={msg.id} className="flex justify-center">
-          <div className="inline-flex max-w-2xl items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-3.5 py-1 text-[11.5px] text-sky-300">
-            <RotateCw className="h-3 w-3 shrink-0 text-sky-400" />
-            <MarkdownContent content={msg.content} className="text-[11.5px]" />
+        <div key={msg.id} className="flex items-center justify-center gap-2.5 py-0.5 text-[11.5px] text-[var(--cw-text-faint)]">
+          <span className="h-px w-8 shrink-0 bg-[var(--cw-border)]" />
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <RotateCw className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.75} />
+            <MarkdownContent content={cleanContent} className="cw-markdown-muted !text-[11.5px] !leading-snug" />
+          </span>
+          <span className="h-px w-8 shrink-0 bg-[var(--cw-border)]" />
+        </div>
+      );
+    }
+
+    const { tone, cleanContent, headline, detail } = parseSystemNotice(msg);
+
+    if (tone === 'error') {
+      return (
+        <div key={msg.id} className="flex justify-start pl-1">
+          <div className="inline-flex max-w-2xl items-start gap-2.5 rounded-xl border border-rose-500/20 bg-rose-500/[0.045] px-3.5 py-2 text-[12px] leading-relaxed">
+            <AlertCircle
+              className="mt-[2.5px] h-3.5 w-3.5 shrink-0 text-rose-500/85"
+              strokeWidth={1.75}
+            />
+            <div className="min-w-0">
+              {headline && detail ? (
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[var(--cw-text)]/90">{headline}</span>
+                  <span className="break-all font-mono text-[11px] text-[var(--cw-text-muted)]">
+                    {detail}
+                  </span>
+                </div>
+              ) : (
+                <MarkdownContent
+                  content={cleanContent}
+                  className="cw-markdown-muted !text-[12px] !leading-relaxed"
+                />
+              )}
+            </div>
           </div>
+        </div>
+      );
+    }
+
+    const isCompactSingleLine =
+      !cleanContent.includes('\n') && cleanContent.length <= 72 && !/[*`[\]#]/.test(cleanContent);
+
+    if (tone === 'warning') {
+      return (
+        <div key={msg.id} className="flex justify-start pl-1">
+          <div className="inline-flex max-w-2xl items-start gap-2.5 rounded-xl border border-[var(--cw-border-strong)] bg-[var(--cw-card-soft)] px-3.5 py-2 text-[12px] leading-relaxed">
+            <AlertCircle
+              className="mt-[2.5px] h-3.5 w-3.5 shrink-0 text-amber-500/85"
+              strokeWidth={1.75}
+            />
+            <div className="min-w-0">
+              {headline && detail ? (
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[var(--cw-text)]/90">{headline}</span>
+                  <span className="text-[11.5px] text-[var(--cw-text-muted)]">{detail}</span>
+                </div>
+              ) : (
+                <MarkdownContent
+                  content={cleanContent}
+                  className="cw-markdown-muted !text-[12px] !leading-relaxed"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (isCompactSingleLine) {
+      return (
+        <div
+          key={msg.id}
+          className="flex items-center justify-center gap-2.5 py-0.5 text-[11.5px] text-[var(--cw-text-faint)]"
+        >
+          <span className="h-px w-8 shrink-0 bg-[var(--cw-border)]" />
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            {tone === 'success' ? (
+              <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500/80" strokeWidth={1.75} />
+            ) : (
+              <Info className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
+            )}
+            <span className="truncate">{cleanContent}</span>
+          </span>
+          <span className="h-px w-8 shrink-0 bg-[var(--cw-border)]" />
         </div>
       );
     }
 
     return (
       <div key={msg.id} className="flex justify-center">
-        <div className="max-w-2xl rounded-full bg-[var(--cw-card-soft)] px-3.5 py-1 text-[11.5px] text-[var(--cw-text-muted)]">
-          <MarkdownContent content={msg.content} className="text-[11.5px]" />
+        <div className="inline-flex max-w-2xl items-start gap-2 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)] px-3.5 py-2 text-[11.5px] text-[var(--cw-text-muted)]">
+          {tone === 'success' ? (
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500/80" strokeWidth={1.75} />
+          ) : (
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--cw-text-faint)]" strokeWidth={1.75} />
+          )}
+          <MarkdownContent
+            content={cleanContent}
+            className="cw-markdown-muted !text-[11.5px] !leading-relaxed"
+          />
         </div>
       </div>
     );
@@ -874,33 +1042,59 @@ export const ChatWorkspace: React.FC = () => {
           );
         })()}
 
-      {/* Above-Composer Pending Decision Popover or Quick Pill */}
+      {/* Above-Composer Pending Decision Popover or Quick Dock */}
       {activeDecisionModal ? (
         <div className="relative z-20 mb-2.5">
           <DecisionPopover />
         </div>
-      ) : (
-        pendingDecisions.length > 0 && (
-          <div className="relative z-10 mb-2 flex justify-center">
+      ) : (() => {
+        if (pendingDecisions.length === 0) return null;
+        let lastVisibleMsg: ChatMessage | undefined;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          if (!isPendingQuestionCard(messages[i])) {
+            lastVisibleMsg = messages[i];
+            break;
+          }
+        }
+        const alreadyInlineAtBottom =
+          pendingDecisions.length === 1 &&
+          !showJumpToBottom &&
+          !streaming &&
+          typeof lastVisibleMsg?.metadata?.decisionId === 'string' &&
+          lastVisibleMsg.metadata.decisionId === pendingDecisions[0].id;
+        if (alreadyInlineAtBottom) return null;
+
+        return (
+          <div className="relative z-10 mb-2.5 flex justify-center">
             <button
               type="button"
               onClick={() => setActiveDecisionModal(pendingDecisions[0])}
-              className="cw-floating-pill inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11.5px] font-medium text-amber-400 transition hover:brightness-110"
+              className="cw-floating-pill group inline-flex max-w-full items-center gap-2.5 rounded-xl px-3.5 py-1.5 text-[12px] transition hover:bg-[var(--cw-surface-strong)]"
             >
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span className="max-w-[260px] truncate">待拍板：{pendingDecisions[0].title}</span>
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 ring-[3px] ring-amber-500/20" />
+              <span className="shrink-0 text-[11px] font-medium text-[var(--cw-text-faint)]">
+                待拍板
+              </span>
+              <span className="h-3 w-px shrink-0 bg-[var(--cw-border-strong)]" />
+              <span className="max-w-[280px] truncate font-medium text-[var(--cw-text)]">
+                {pendingDecisions[0].title}
+              </span>
               {pendingDecisions.length > 1 && (
-                <span className="text-[10.5px] text-[var(--cw-text-muted)]">
-                  共 {pendingDecisions.length} 项
+                <span className="shrink-0 font-mono text-[10.5px] text-[var(--cw-text-faint)]">
+                  1/{pendingDecisions.length}
                 </span>
               )}
-              <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10.5px]">
-                展开拍板
+              <span className="inline-flex shrink-0 items-center gap-0.5 pl-1 text-[11px] font-medium text-[var(--cw-text-muted)] transition group-hover:text-[var(--cw-text)]">
+                <span>处理</span>
+                <ChevronUp
+                  className="h-3 w-3 transition-transform duration-150 group-hover:-translate-y-0.5"
+                  strokeWidth={2}
+                />
               </span>
             </button>
           </div>
-        )
-      )}
+        );
+      })()}
 
       {/* Above-Composer Lightweight Worktree / Stale Pill (Zero Top Banners) */}
       {activeGoal && (activeTaskWorktree || hasStaleStages) && (
@@ -1395,7 +1589,8 @@ export const ChatWorkspace: React.FC = () => {
             <MascotAvatar
               avatarKey={activeRole?.avatarKey || 'pmo'}
               accentColor={activeRole?.accentColor}
-              size={54}
+              size={62}
+              working={isSending}
               interactive
             />
             <h1 className="mt-3.5 text-[24px] font-semibold tracking-tight text-[var(--cw-text)]">
@@ -1698,27 +1893,52 @@ export const ChatWorkspace: React.FC = () => {
                               activeDecisionModal?.id === linkedDec.id ? null : linkedDec
                             )
                           }
-                          className={`mt-2 flex w-full max-w-md items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left text-xs transition ${
+                          className={`group mt-3 ml-1 flex w-full max-w-lg items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
                             isPending
-                              ? 'bg-amber-500/12 text-amber-400 hover:bg-amber-500/18'
-                              : 'cw-soft-card text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]'
+                              ? 'border-[var(--cw-border-strong)] bg-[var(--cw-surface)] shadow-xs hover:border-amber-500/35 hover:bg-[var(--cw-surface-hover)]'
+                              : 'border-[var(--cw-border)] bg-[var(--cw-card-soft)] hover:bg-[var(--cw-surface-hover)]'
                           }`}
                         >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate font-medium">{linkedDec.title}</span>
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${
+                                isPending
+                                  ? 'bg-amber-500 ring-[3px] ring-amber-500/18'
+                                  : 'bg-[var(--cw-text-faint)]/45'
+                              }`}
+                            />
+                            <span className="min-w-0">
+                              <span className="block text-[10.5px] font-medium tracking-[0.01em] text-[var(--cw-text-faint)]">
+                                {isPending ? '需要确认' : '决策记录'}
+                              </span>
+                              <span
+                                className={`block truncate text-[12.5px] font-medium ${
+                                  isPending ? 'text-[var(--cw-text)]' : 'text-[var(--cw-text-muted)]'
+                                }`}
+                              >
+                                {linkedDec.title}
+                              </span>
+                            </span>
                           </span>
-                          <span className="shrink-0 rounded-full bg-[var(--cw-surface)] px-2.5 py-0.5 text-[10.5px] font-medium">
-                            {isPending
-                              ? '点击拍板 →'
-                              : linkedDec.status === 'approved'
+                          {isPending ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--cw-border-strong)] bg-[var(--cw-card-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--cw-text)] transition group-hover:bg-[var(--cw-surface-strong)]">
+                              <span>去拍板</span>
+                              <ChevronRight
+                                className="h-3 w-3 text-[var(--cw-text-muted)] transition-transform duration-150 group-hover:translate-x-0.5"
+                                strokeWidth={2}
+                              />
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[11px] text-[var(--cw-text-faint)]">
+                              {linkedDec.status === 'approved'
                                 ? '已批准'
                                 : linkedDec.status === 'revised'
                                   ? '已回复'
                                   : linkedDec.status === 'dismissed'
                                     ? '已忽略'
                                     : '已驳回'}
-                          </span>
+                            </span>
+                          )}
                         </button>
                       );
                     })()}
@@ -1764,7 +1984,7 @@ export const ChatWorkspace: React.FC = () => {
                             <MascotAvatar
                               avatarKey={sRole.avatarKey}
                               accentColor={sRole.accentColor}
-                              size={20}
+                              size={24}
                               working
                             />
                             <span>{sRole.name}</span>
@@ -1948,7 +2168,7 @@ export const ChatWorkspace: React.FC = () => {
                       <MascotAvatar
                         avatarKey={activeRole.avatarKey}
                         accentColor={activeRole.accentColor}
-                        size={20}
+                        size={24}
                         working
                       />
                       <span>{activeRole.name}</span>

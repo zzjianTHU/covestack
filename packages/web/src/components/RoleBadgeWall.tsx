@@ -1,5 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Eye, Globe, Plus, Shield, Sparkles, Terminal, Trash2, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Flame,
+  Globe,
+  Orbit,
+  Plus,
+  Shield,
+  Sparkles,
+  Terminal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   CliInjectionPreview,
   EngineConfig,
@@ -9,7 +23,7 @@ import type {
 } from '@coveworker/shared';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
-import { MascotAvatar } from './MascotAvatar';
+import { AVATAR_OPTION_KEYS, getAvatarMeta, MascotAvatar } from './MascotAvatar';
 import { ColorSwatchPicker } from './ui/ColorSwatchPicker';
 import { EngineBrandIcon, resolveEngineVendor } from './ui/EngineBrandIcon';
 import { GlassSelect } from './ui/GlassSelect';
@@ -23,6 +37,7 @@ export const RoleBadgeWall: React.FC = () => {
     engines,
     skills,
     activeRuns,
+    genieTheme,
     editingRole,
     setEditingRole,
     creatingRole,
@@ -31,6 +46,9 @@ export const RoleBadgeWall: React.FC = () => {
     refreshRoles,
     showToast,
   } = useCoveStore();
+
+  const [previewRunning, setPreviewRunning] = useState(false);
+  const isAstronaut = genieTheme === 'astronaut';
 
   const engineMap = new Map(engines.map((e) => [e.id, e]));
   const busyRoleIds = new Set(activeRuns.map((r) => r.roleId));
@@ -42,12 +60,31 @@ export const RoleBadgeWall: React.FC = () => {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--cw-border)] bg-[var(--cw-bg)] px-7 py-4">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--cw-border)] bg-[var(--cw-surface)]/55 px-7 py-4 backdrop-blur-md">
         <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
           <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">Genies</h1>
           <span className="text-xs text-[var(--cw-text-muted)]">{roles.length} 位</span>
         </div>
-        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 whitespace-nowrap">
+          {/* Live Running Animation Preview Toggle */}
+          <button
+            type="button"
+            onClick={() => setPreviewRunning((v) => !v)}
+            title="预览 Genie 运行时的推进与轨道动效"
+            className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+              previewRunning
+                ? 'border-sky-400/50 bg-sky-500/15 text-sky-400 shadow-xs'
+                : 'border-[var(--cw-border)] bg-[var(--cw-surface)] text-[var(--cw-text-muted)] hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)]'
+            }`}
+          >
+            {isAstronaut ? (
+              <Flame className={`h-3.5 w-3.5 ${previewRunning ? 'animate-pulse text-sky-400' : ''}`} />
+            ) : (
+              <Orbit className={`h-3.5 w-3.5 ${previewRunning ? 'animate-spin' : ''}`} />
+            )}
+            <span>{previewRunning ? '停止试飞' : '试飞动效'}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setSetupWizardStep(2)}
@@ -67,12 +104,14 @@ export const RoleBadgeWall: React.FC = () => {
         </div>
       </header>
 
-      {/* Hanging Lanyard Badge Wall */}
+      {/* Hanging Crew Pass / Lanyard Badge Wall */}
       <div className="flex-1 overflow-y-auto px-7 pt-2 pb-10">
         <div className="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {roles.map((role) => {
             const eng = engineMap.get(role.primaryEngineId);
             const isBusy = busyRoleIds.has(role.id);
+            const isRunningMotion = isBusy || previewRunning;
+            const astroMeta = getAvatarMeta(role.avatarKey);
             const baseCount = baseSkillNames.size;
             const specialSkills = (role.skillNames ?? []).filter((n) => !baseSkillNames.has(n));
             const specialCount = specialSkills.length;
@@ -85,64 +124,200 @@ export const RoleBadgeWall: React.FC = () => {
               baseUrl: eng?.envVars?.COVE_API_BASE_URL || eng?.binaryPath,
             });
             const isCustomProfile = Boolean(eng && !BUILTIN_IDS.has(eng.id));
+            const remoteWorkerId = eng?.envVars?.COVE_REMOTE_WORKER_ID;
+            const isRemoteEngine = Boolean(remoteWorkerId);
+            const remoteTrust = eng?.envVars?.COVE_REMOTE_TRUST_TIER;
+            const remoteNodeName = eng?.envVars?.COVE_REMOTE_NODE_NAME;
             return (
               <div
                 key={role.id}
                 onClick={() => setEditingRole(role)}
                 className="group relative flex h-full min-w-0 cursor-pointer flex-col items-center pt-7"
               >
-                {/* Colored Lanyard Strap */}
-                <div
-                  className="absolute top-0 h-8 w-3.5 rounded-t-sm opacity-90 transition-all duration-300 group-hover:h-9"
-                  style={{
-                    background: `linear-gradient(180deg, ${role.accentColor}dd 0%, ${role.accentColor} 100%)`,
-                  }}
-                />
-                {/* Metallic Silver Clip */}
-                <div className="relative z-10 -mb-2.5 flex h-4 w-6 items-center justify-center rounded-sm border border-white/40 bg-gradient-to-b from-slate-200 to-slate-400 shadow-sm">
-                  <div className="h-1.5 w-3 rounded-xs bg-slate-700/70" />
-                </div>
+                {isAstronaut ? (
+                  <>
+                    {/* Aerospace Titanium Tether & Machined Docking Clasp */}
+                    <div className="cw-astro-tether absolute top-0 h-8 w-4 rounded-t-sm opacity-95 transition-all duration-300 group-hover:h-9">
+                      <span
+                        className="absolute inset-x-1 bottom-1.5 h-0.5 rounded-full"
+                        style={{ backgroundColor: role.accentColor }}
+                      />
+                    </div>
+                    <div className="relative z-10 -mb-2.5 flex h-4.5 w-8 items-center justify-center gap-1 rounded-md border border-white/35 bg-gradient-to-b from-slate-200 via-slate-400 to-slate-600 shadow-md">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isRunningMotion ? 'animate-pulse bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-slate-800/75'
+                        }`}
+                      />
+                      <span className="h-1 w-3 rounded-xs bg-slate-900/70" />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Colored Lanyard Strap */}
+                    <div
+                      className="absolute top-0 h-8 w-3.5 rounded-t-sm opacity-90 transition-all duration-300 group-hover:h-9"
+                      style={{
+                        background: `linear-gradient(180deg, ${role.accentColor}dd 0%, ${role.accentColor} 100%)`,
+                      }}
+                    />
+                    {/* Metallic Silver Clip */}
+                    <div className="relative z-10 -mb-2.5 flex h-4 w-6 items-center justify-center rounded-sm border border-white/40 bg-gradient-to-b from-slate-200 to-slate-400 shadow-sm">
+                      <div className="h-1.5 w-3 rounded-xs bg-slate-700/70" />
+                    </div>
+                  </>
+                )}
 
-                {/* Employee ID Card */}
+                {/* Employee ID Card / Orbital Crew Pass */}
                 <div
-                  className="relative flex h-full w-full min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--cw-border)] transition-all duration-300 group-hover:-translate-y-1.5 group-hover:rotate-[-0.4deg] group-hover:border-[var(--cw-border-strong)]"
+                  className={`relative flex h-full w-full min-w-0 flex-col overflow-hidden rounded-2xl border transition-all duration-300 group-hover:-translate-y-1.5 group-hover:border-[var(--cw-border-strong)] ${
+                    isAstronaut ? 'group-hover:shadow-xl' : 'group-hover:rotate-[-0.4deg]'
+                  }`}
                   style={{
                     background: 'var(--cw-badge-card)',
-                    boxShadow: 'var(--cw-badge-shadow), var(--cw-specular)',
+                    borderColor:
+                      isAstronaut && isRunningMotion
+                        ? `${role.accentColor}70`
+                        : 'var(--cw-border)',
+                    boxShadow:
+                      isAstronaut && isRunningMotion
+                        ? `var(--cw-badge-shadow), var(--cw-specular), 0 0 24px -6px ${role.accentColor}55`
+                        : 'var(--cw-badge-shadow), var(--cw-specular)',
                   }}
                 >
-                  {/* Card punch slot */}
-                  <div className="mt-3 flex justify-center">
+                  {/* Card punch slot / Docking latch */}
+                  <div className="mt-3 flex items-center justify-center gap-2">
                     <div className="h-1.5 w-9 rounded-full bg-[var(--cw-border-strong)]" />
                   </div>
 
-                  {/* Plush Avatar Stage */}
-                  <div className="relative mx-3.5 mt-2.5 flex h-28 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--cw-card-soft)] ring-1 ring-[var(--cw-border)]">
-                    <div
-                      aria-hidden
-                      className="pointer-events-none absolute h-20 w-20 rounded-full opacity-25 blur-2xl"
-                      style={{ backgroundColor: role.accentColor }}
-                    />
-                    {isBusy && (
-                      <span className="cw-orbital-ring absolute h-20 w-20 rounded-full border-2 border-emerald-400/70" />
-                    )}
-                    <MascotAvatar
-                      avatarKey={role.avatarKey}
-                      accentColor={role.accentColor}
-                      size={76}
-                      working={isBusy}
-                      interactive
-                    />
-                    {isBusy && (
-                      <span
-                        title="正在执行任务"
-                        className="absolute top-2 right-2 flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-500"
+                  {/* Avatar Stage */}
+                  {isAstronaut ? (
+                    <div className="cw-astro-viewport relative mx-3.5 mt-2.5 flex h-30 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10">
+                      {/* Ambient Role Nebula Glow */}
+                      <div
+                        aria-hidden
+                        className={`pointer-events-none absolute h-24 w-24 rounded-full blur-2xl transition-opacity duration-500 ${
+                          isRunningMotion ? 'opacity-45' : 'opacity-25 group-hover:opacity-40'
+                        }`}
+                        style={{ backgroundColor: role.accentColor }}
+                      />
+
+                      {/* Deep-space static starlight specks & subtle orbital horizon */}
+                      <svg
+                        aria-hidden
+                        className="pointer-events-none absolute inset-0 h-full w-full"
+                        viewBox="0 0 220 120"
+                        preserveAspectRatio="none"
+                        fill="none"
                       >
-                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                        忙碌
+                        <circle cx="24" cy="24" r="1" fill="#e2e8f0" opacity="0.45" />
+                        <circle cx="52" cy="88" r="0.8" fill="#cbd5e1" opacity="0.35" />
+                        <circle cx="176" cy="28" r="1.1" fill="#ffffff" opacity="0.5" />
+                        <circle cx="195" cy="78" r="0.9" fill="#93c5fd" opacity="0.4" />
+                        <circle cx="152" cy="98" r="0.7" fill="#ffffff" opacity="0.3" />
+                        <circle cx="38" cy="58" r="0.7" fill="#bae6fd" opacity="0.32" />
+                        <path
+                          d="M -10 108 Q 110 74 230 108"
+                          stroke={role.accentColor}
+                          strokeOpacity="0.22"
+                          strokeWidth="1"
+                        />
+                      </svg>
+
+                      {/* Warp Star Streaks & Rotating Orbital Radar when Running */}
+                      {isRunningMotion && (
+                        <>
+                          <span
+                            aria-hidden
+                            className="cw-astro-star-streak pointer-events-none absolute top-0 left-[18%] h-7 w-[1.5px] rounded-full bg-gradient-to-b from-transparent via-white/80 to-transparent"
+                            style={{ animationDuration: '1.15s', animationDelay: '0s' }}
+                          />
+                          <span
+                            aria-hidden
+                            className="cw-astro-star-streak pointer-events-none absolute top-0 left-[34%] h-5 w-[1px] rounded-full bg-gradient-to-b from-transparent via-sky-300/75 to-transparent"
+                            style={{ animationDuration: '1.45s', animationDelay: '0.35s' }}
+                          />
+                          <span
+                            aria-hidden
+                            className="cw-astro-star-streak pointer-events-none absolute top-0 right-[26%] h-6 w-[1.5px] rounded-full bg-gradient-to-b from-transparent via-white/75 to-transparent"
+                            style={{ animationDuration: '1.25s', animationDelay: '0.6s' }}
+                          />
+                          <span
+                            aria-hidden
+                            className="cw-astro-star-streak pointer-events-none absolute top-0 right-[14%] h-5 w-[1px] rounded-full bg-gradient-to-b from-transparent via-sky-200/70 to-transparent"
+                            style={{ animationDuration: '1.55s', animationDelay: '0.18s' }}
+                          />
+                          <span
+                            aria-hidden
+                            className="cw-astro-radar-spin pointer-events-none absolute h-24 w-24 rounded-full border border-dashed"
+                            style={{ borderColor: `${role.accentColor}66` }}
+                          />
+                        </>
+                      )}
+
+                      {/* Top-left Mission Callsign Watermark */}
+                      <span className="pointer-events-none absolute top-2 left-2.5 font-mono text-[9.5px] font-medium tracking-widest text-slate-300/70">
+                        {astroMeta.callsign}
                       </span>
-                    )}
-                  </div>
+
+                      {/* Textured Astronaut Figurine */}
+                      <MascotAvatar
+                        avatarKey={role.avatarKey}
+                        accentColor={role.accentColor}
+                        size={82}
+                        working={isRunningMotion}
+                        interactive
+                      />
+
+                      {/* Live Telemetry Pill when Running or Previewing */}
+                      {isRunningMotion && (
+                        <span
+                          title={isBusy ? '正在执行任务' : '推进动效预览中'}
+                          className="absolute top-2 right-2 flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-slate-950/70 px-2 py-0.5 text-[10px] font-medium text-emerald-300 backdrop-blur-sm"
+                        >
+                          <span className="inline-flex h-2.5 items-end gap-[1.5px]">
+                            <span className="cw-astro-eq-bar h-2 w-[2px] rounded-full bg-emerald-400" />
+                            <span
+                              className="cw-astro-eq-bar h-2.5 w-[2px] rounded-full bg-sky-300"
+                              style={{ animationDelay: '0.18s' }}
+                            />
+                            <span
+                              className="cw-astro-eq-bar h-1.5 w-[2px] rounded-full bg-emerald-400"
+                              style={{ animationDelay: '0.36s' }}
+                            />
+                          </span>
+                          <span>{isBusy ? '推进中' : '试飞中'}</span>
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="relative mx-3.5 mt-2.5 flex h-28 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--cw-card-soft)] ring-1 ring-[var(--cw-border)]">
+                      <div
+                        aria-hidden
+                        className="pointer-events-none absolute h-20 w-20 rounded-full opacity-25 blur-2xl"
+                        style={{ backgroundColor: role.accentColor }}
+                      />
+                      {isRunningMotion && (
+                        <span className="cw-orbital-ring absolute h-20 w-20 rounded-full border-2 border-emerald-400/70" />
+                      )}
+                      <MascotAvatar
+                        avatarKey={role.avatarKey}
+                        accentColor={role.accentColor}
+                        size={76}
+                        working={isRunningMotion}
+                        interactive
+                      />
+                      {isRunningMotion && (
+                        <span
+                          title={isBusy ? '正在执行任务' : '运行动效预览中'}
+                          className="absolute top-2 right-2 flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-500"
+                        >
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                          {isBusy ? '忙碌' : '预览'}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   {/* Name, Subtitle, Permission, Unclamped Description & Compact Bound Skills */}
                   <div className="flex flex-1 flex-col px-3.5 pt-3 pb-2.5">
@@ -214,12 +389,20 @@ export const RoleBadgeWall: React.FC = () => {
                       size={15}
                       className="text-[var(--cw-text)]"
                     />
-                    {isCustomProfile && eng && (
+                    {isRemoteEngine && (
+                      <span
+                        title={remoteNodeName || undefined}
+                        className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-400"
+                      >
+                        {remoteTrust === 'self_24x7' ? '☁️ 24×7' : '🤝 好友'}
+                      </span>
+                    )}
+                    {isCustomProfile && !isRemoteEngine && eng && (
                       <span className="text-[11px] font-medium text-[var(--cw-text-muted)]">
                         {eng.name} ·
                       </span>
                     )}
-                    <span className="break-all text-center font-mono text-[11px] font-medium text-[var(--cw-text)]">
+                    <span className="break-words text-center font-mono text-[11px] font-medium text-[var(--cw-text)]">
                       {role.primaryModel} ({role.primaryEffort})
                     </span>
                   </div>
@@ -264,18 +447,6 @@ interface RoleEditorModalProps {
   onDeleted?: (deletedName: string) => Promise<void>;
 }
 
-const AVATAR_KEYS = [
-  { key: 'pmo', label: 'PMO 领带宝宝' },
-  { key: 'idea', label: '点子灯泡宝宝' },
-  { key: 'frontend', label: '贝雷帽设计师' },
-  { key: 'backend', label: '毛线帽工程师' },
-  { key: 'reviewer', label: '眼镜审查官' },
-  { key: 'tester', label: '护目镜测试员' },
-  { key: 'copywriter', label: '兔耳文案官' },
-  { key: 'researcher', label: '耳机调研员' },
-  { key: 'checker', label: '小熊核查员' },
-];
-
 const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
   role,
   engines,
@@ -283,8 +454,20 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
   onSaved,
   onDeleted,
 }) => {
-  const { skills, activeProjectId, showToast } = useCoveStore();
+  const { skills, activeProjectId, genieTheme, showToast } = useCoveStore();
   const isNew = !role;
+  const [previewFlight, setPreviewFlight] = useState(false);
+  const avatarOptions = useMemo(
+    () =>
+      AVATAR_OPTION_KEYS.map((key) => {
+        const meta = getAvatarMeta(key);
+        return {
+          key,
+          label: genieTheme === 'astronaut' ? meta.astroLabel : meta.plushLabel,
+        };
+      }),
+    [genieTheme]
+  );
   const baseSkills = useMemo(
     () => skills.filter((s) => s.tier === 'base'),
     [skills]
@@ -412,7 +595,24 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
       >
         <div className="flex items-center justify-between border-b border-[var(--cw-border)] px-5 py-4">
           <div className="flex items-center gap-3">
-            <MascotAvatar avatarKey={avatarKey} accentColor={accentColor} size={36} />
+            <button
+              type="button"
+              onClick={() => setPreviewFlight((v) => !v)}
+              title="点击切换运行动效预览"
+              className={`flex h-11 w-11 items-center justify-center rounded-xl transition ${
+                genieTheme === 'astronaut'
+                  ? 'cw-astro-viewport border border-white/15'
+                  : 'bg-[var(--cw-card-soft)] ring-1 ring-[var(--cw-border)]'
+              }`}
+            >
+              <MascotAvatar
+                avatarKey={avatarKey}
+                accentColor={accentColor}
+                size={38}
+                working={previewFlight}
+                interactive
+              />
+            </button>
             <h3 className="text-sm font-semibold">
               {isNew ? '新建协作 Genie' : `编辑 Genie · ${role.name}`}
             </h3>
@@ -468,7 +668,7 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                 className="w-full"
                 value={avatarKey}
                 onChange={setAvatarKey}
-                options={AVATAR_KEYS.map((a) => ({
+                options={avatarOptions.map((a) => ({
                   value: a.key,
                   label: a.label,
                   icon: <MascotAvatar avatarKey={a.key} accentColor={accentColor} size={18} />,
@@ -513,7 +713,11 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                     .map((eng) => ({
                       value: eng.id,
                       label: eng.name,
-                      badge: eng.healthStatus,
+                      badge: eng.envVars?.COVE_REMOTE_WORKER_ID
+                        ? eng.envVars.COVE_REMOTE_TRUST_TIER === 'self_24x7'
+                          ? '☁️ 24×7'
+                          : '🤝 好友'
+                        : eng.healthStatus,
                       icon: (
                         <EngineBrandIcon
                           vendor={resolveEngineVendor({
@@ -603,6 +807,11 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                         options={engines.map((eng) => ({
                           value: eng.id,
                           label: eng.name,
+                          badge: eng.envVars?.COVE_REMOTE_WORKER_ID
+                            ? eng.envVars.COVE_REMOTE_TRUST_TIER === 'self_24x7'
+                              ? '☁️ 24×7'
+                              : '🤝 好友'
+                            : undefined,
                           dotColor: eng.healthStatus === 'ok' ? '#10b981' : '#64748b',
                         }))}
                       />

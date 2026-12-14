@@ -133,6 +133,77 @@ html[data-style="minimal"][data-theme="light"] {
   --cw-shimmer-peak: #111827;
 }
 
+/* Galactic Battleship · White Mecha Armor Theme (Dark Bridge / Light Ceramic Hull) */
+html[data-style="starship"] {
+  color-scheme: dark;
+  --cw-bg: #080d17;
+  --cw-sidebar: rgba(13, 20, 34, 0.88);
+  --cw-surface: rgba(18, 27, 45, 0.84);
+  --cw-surface-strong: #17233a;
+  --cw-surface-hover: rgba(186, 214, 247, 0.068);
+  --cw-card-soft: rgba(186, 214, 247, 0.048);
+  --cw-border: rgba(186, 214, 247, 0.105);
+  --cw-border-strong: rgba(186, 214, 247, 0.19);
+  --cw-specular: inset 0 1px 0 0 rgba(226, 240, 255, 0.11);
+  --cw-text: #f1f6fc;
+  --cw-text-muted: #98abc4;
+  --cw-text-faint: #677b96;
+  --cw-accent: #38bdf8;
+  --cw-badge-card: linear-gradient(168deg, rgba(24, 36, 58, 0.94) 0%, rgba(13, 21, 35, 0.95) 100%);
+  --cw-badge-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(186, 214, 247, 0.06);
+  --cw-composer-bg: rgba(15, 23, 39, 0.90);
+  --cw-user-bubble: rgba(56, 189, 248, 0.14);
+  --cw-popover-bg: rgba(12, 19, 32, 0.96);
+  --cw-pill-bg: rgba(16, 25, 42, 0.86);
+  --cw-pill-shadow: 0 6px 20px -6px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(186, 214, 247, 0.11);
+  --cw-float-shadow: 0 14px 38px -12px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(186, 214, 247, 0.095);
+  --cw-active-pill: rgba(56, 189, 248, 0.16);
+  --cw-active-pill-text: #bae6fd;
+  --cw-halo-inner: rgba(56, 189, 248, 0.17);
+  --cw-halo-outer: rgba(14, 165, 233, 0.06);
+  --cw-code-bg: rgba(7, 12, 22, 0.82);
+  --cw-inline-code: #7dd3fc;
+  --cw-shimmer-base: rgba(152, 171, 196, 0.74);
+  --cw-shimmer-peak: #f8fafc;
+  --cw-mecha-seam: rgba(56, 189, 248, 0.42);
+  --cw-mecha-tick: rgba(186, 214, 247, 0.28);
+}
+
+html[data-style="starship"][data-theme="light"] {
+  color-scheme: light;
+  --cw-bg: #f1f5fa;
+  --cw-sidebar: rgba(248, 251, 255, 0.91);
+  --cw-surface: rgba(255, 255, 255, 0.93);
+  --cw-surface-strong: #ffffff;
+  --cw-surface-hover: rgba(15, 42, 82, 0.048);
+  --cw-card-soft: rgba(232, 240, 250, 0.68);
+  --cw-border: rgba(15, 42, 82, 0.095);
+  --cw-border-strong: rgba(15, 42, 82, 0.175);
+  --cw-specular: inset 0 1px 0 0 rgba(255, 255, 255, 0.98);
+  --cw-text: #0f172a;
+  --cw-text-muted: #475569;
+  --cw-text-faint: #7c8da5;
+  --cw-accent: #0284c7;
+  --cw-badge-card: linear-gradient(168deg, #ffffff 0%, #f7faff 62%, #edf3fa 100%);
+  --cw-badge-shadow: 0 12px 28px -12px rgba(15, 42, 82, 0.14), 0 1px 2px rgba(15, 42, 82, 0.05);
+  --cw-composer-bg: rgba(255, 255, 255, 0.95);
+  --cw-user-bubble: #e8f3fe;
+  --cw-popover-bg: rgba(252, 254, 255, 0.97);
+  --cw-pill-bg: rgba(255, 255, 255, 0.93);
+  --cw-pill-shadow: 0 4px 16px -6px rgba(15, 42, 82, 0.10), 0 0 0 1px rgba(15, 42, 82, 0.085);
+  --cw-float-shadow: 0 12px 32px -12px rgba(15, 42, 82, 0.095), 0 0 0 1px rgba(15, 42, 82, 0.08);
+  --cw-active-pill: rgba(2, 132, 199, 0.11);
+  --cw-active-pill-text: #0369a1;
+  --cw-halo-inner: rgba(14, 165, 233, 0.14);
+  --cw-halo-outer: rgba(56, 189, 248, 0.045);
+  --cw-code-bg: #f4f7fb;
+  --cw-inline-code: #0369a1;
+  --cw-shimmer-base: rgba(71, 85, 105, 0.76);
+  --cw-shimmer-peak: #0f172a;
+  --cw-mecha-seam: rgba(2, 132, 199, 0.42);
+  --cw-mecha-tick: rgba(15, 42, 82, 0.22);
+}
+
 :root:not([data-theme="light"]) .cw-invert-dark,
 html[data-theme="dark"] .cw-invert-dark {
   filter: invert(1);
@@ -275,6 +346,282 @@ body,
 
 .cw-fluffy-plush:hover {
   transform: translateY(-2px) scale(1.07) rotate(-2deg);
+}
+
+/* Astronaut Genie Theme Motion & Thruster Effects */
+@keyframes astroZeroGFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  30% {
+    transform: translate3d(0, -3.8px, 0) rotate(-1.7deg);
+  }
+  68% {
+    transform: translate3d(0, -2.1px, 0) rotate(1.5deg);
+  }
+}
+
+@keyframes astroThrusterFlickerA {
+  0% {
+    transform: scaleY(0.84) scaleX(0.95);
+    opacity: 0.86;
+  }
+  50% {
+    transform: scaleY(1.14) scaleX(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleY(0.92) scaleX(0.97);
+    opacity: 0.92;
+  }
+}
+
+@keyframes astroThrusterFlickerB {
+  0% {
+    transform: scaleY(1.08) scaleX(1.03);
+    opacity: 0.96;
+  }
+  50% {
+    transform: scaleY(0.82) scaleX(0.94);
+    opacity: 0.84;
+  }
+  100% {
+    transform: scaleY(1.12) scaleX(1.04);
+    opacity: 1;
+  }
+}
+
+@keyframes astroSparkDrift {
+  0% {
+    transform: translate3d(0, -1px, 0) scale(1);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(0, 10px, 0) scale(0.25);
+    opacity: 0;
+  }
+}
+
+@keyframes astroVisorScan {
+  0% {
+    transform: translateX(-18px) skewX(-18deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.95;
+  }
+  65% {
+    transform: translateX(46px) skewX(-18deg);
+    opacity: 0.9;
+  }
+  80%, 100% {
+    transform: translateX(52px) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes astroArmSwayL {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes astroArmSwayR {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-6deg);
+  }
+}
+
+@keyframes astroBeaconPulse {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes astroPingRing {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes astroAuraBreath {
+  0%, 100% {
+    transform: scale(0.94);
+    opacity: 0.58;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.95;
+  }
+}
+
+@keyframes astroStarStreak {
+  0% {
+    transform: translateY(-28px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  80% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(132px);
+    opacity: 0;
+  }
+}
+
+@keyframes astroRadarSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes astroEqBar {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.cw-astro-root {
+  transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.cw-astro-interactive:hover {
+  transform: translateY(-3px) scale(1.06);
+}
+
+.cw-astro-body-float {
+  transform-origin: 44px 44px;
+  animation: astroZeroGFloat 2.8s ease-in-out infinite;
+}
+
+.cw-astro-aura {
+  animation: astroAuraBreath 2.2s ease-in-out infinite;
+}
+
+.cw-astro-thrusters-on {
+  opacity: 1;
+}
+
+.cw-astro-thrusters-hover {
+  opacity: 0;
+  transition: opacity 0.24s ease;
+}
+
+.cw-astro-interactive:hover .cw-astro-thrusters-hover,
+.group:hover .cw-astro-thrusters-hover {
+  opacity: 0.85;
+}
+
+.cw-astro-thrusters-on .cw-astro-flame-l,
+.cw-astro-interactive:hover .cw-astro-thrusters-hover .cw-astro-flame-l,
+.group:hover .cw-astro-thrusters-hover .cw-astro-flame-l {
+  animation: astroThrusterFlickerA 0.24s ease-in-out infinite alternate;
+}
+
+.cw-astro-thrusters-on .cw-astro-flame-r,
+.cw-astro-interactive:hover .cw-astro-thrusters-hover .cw-astro-flame-r,
+.group:hover .cw-astro-thrusters-hover .cw-astro-flame-r {
+  animation: astroThrusterFlickerB 0.29s ease-in-out infinite alternate;
+}
+
+.cw-astro-spark-1 {
+  animation: astroSparkDrift 0.72s linear infinite;
+}
+
+.cw-astro-spark-2 {
+  animation: astroSparkDrift 0.86s linear 0.24s infinite;
+}
+
+.cw-astro-spark-3 {
+  animation: astroSparkDrift 0.94s linear 0.48s infinite;
+}
+
+.cw-astro-visor-scan {
+  animation: astroVisorScan 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.cw-astro-arm-l {
+  animation: astroArmSwayL 2.8s ease-in-out infinite;
+}
+
+.cw-astro-arm-r {
+  animation: astroArmSwayR 2.8s ease-in-out infinite;
+}
+
+.cw-astro-beacon {
+  animation: astroBeaconPulse 1.15s ease-in-out infinite;
+}
+
+.cw-astro-ping {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: astroPingRing 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.cw-astro-led-1 {
+  animation: astroBeaconPulse 1.2s ease-in-out infinite;
+}
+
+.cw-astro-led-2 {
+  animation: astroBeaconPulse 1.2s ease-in-out 0.28s infinite;
+}
+
+.cw-astro-led-3 {
+  animation: astroBeaconPulse 1.2s ease-in-out 0.56s infinite;
+}
+
+.cw-astro-halo-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: astroAuraBreath 2.1s ease-in-out infinite;
+}
+
+.cw-astro-star-streak {
+  animation: astroStarStreak 1.35s linear infinite;
+}
+
+.cw-astro-radar-spin {
+  animation: astroRadarSpin 14s linear infinite;
+}
+
+.cw-astro-eq-bar {
+  transform-origin: bottom;
+  animation: astroEqBar 0.75s ease-in-out infinite;
+}
+
+.cw-astro-viewport {
+  background: radial-gradient(circle at 50% 28%, #162544 0%, #0a1226 58%, #040813 100%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 26px rgba(2, 6, 23, 0.72);
+}
+
+.cw-astro-tether {
+  background: linear-gradient(180deg, #475569 0%, #94a3b8 38%, #334155 100%);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.3), inset -1px 0 0 rgba(15, 23, 42, 0.45);
 }
 
 /* Antigravity-style Thinking & Execution Motion */
@@ -427,7 +774,26 @@ body,
   .cw-step-enter,
   .cw-thinking-dot,
   .cw-rail-glint::after,
-  .cw-skeleton-bar {
+  .cw-skeleton-bar,
+  .cw-astro-body-float,
+  .cw-astro-aura,
+  .cw-astro-flame-l,
+  .cw-astro-flame-r,
+  .cw-astro-spark-1,
+  .cw-astro-spark-2,
+  .cw-astro-spark-3,
+  .cw-astro-visor-scan,
+  .cw-astro-arm-l,
+  .cw-astro-arm-r,
+  .cw-astro-beacon,
+  .cw-astro-ping,
+  .cw-astro-led-1,
+  .cw-astro-led-2,
+  .cw-astro-led-3,
+  .cw-astro-halo-pulse,
+  .cw-astro-star-streak,
+  .cw-astro-radar-spin,
+  .cw-astro-eq-bar {
     animation: none;
   }
 }
@@ -450,6 +816,79 @@ html[data-style="minimal"] .cw-markdown pre {
 
 html[data-style="minimal"][data-theme="light"] .cw-markdown pre {
   background: #f4f5f7;
+}
+
+/* Subtle White-Mecha Panel Accents for Starship Theme */
+html[data-style="starship"] .cw-floating-sidebar,
+html[data-style="starship"] .cw-floating-drawer {
+  position: relative;
+  border: 1px solid var(--cw-border);
+  box-shadow: var(--cw-specular), var(--cw-float-shadow);
+}
+
+html[data-style="starship"] .cw-floating-sidebar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 20px;
+  right: 20px;
+  height: 1.5px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent, var(--cw-mecha-seam) 30%, var(--cw-mecha-seam) 70%, transparent);
+  pointer-events: none;
+}
+
+html[data-style="starship"] .cw-floating-pill {
+  border: 1px solid var(--cw-border);
+  box-shadow: var(--cw-specular), var(--cw-pill-shadow);
+}
+
+html[data-style="starship"] .cw-composer-shell {
+  position: relative;
+  border: 1px solid var(--cw-border-strong);
+  box-shadow:
+    var(--cw-specular),
+    0 12px 32px -14px rgba(15, 42, 82, 0.14);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+html[data-style="starship"][data-theme="dark"] .cw-composer-shell {
+  box-shadow:
+    var(--cw-specular),
+    0 18px 42px -14px rgba(0, 0, 0, 0.65);
+}
+
+html[data-style="starship"] .cw-composer-shell::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 44px;
+  height: 2px;
+  border-radius: 9999px;
+  background: var(--cw-mecha-seam);
+  pointer-events: none;
+  opacity: 0.75;
+  transition: width 0.25s ease, opacity 0.25s ease;
+}
+
+html[data-style="starship"] .cw-composer-shell:focus-within {
+  border-color: var(--cw-mecha-seam);
+}
+
+html[data-style="starship"] .cw-composer-shell:focus-within::before {
+  width: 72px;
+  opacity: 1;
+}
+
+html[data-style="starship"] .cw-soft-card {
+  border: 1px solid var(--cw-border);
+  box-shadow: var(--cw-specular);
+}
+
+html[data-style="starship"][data-theme="light"] .cw-markdown pre {
+  background: #f4f7fb;
 }
 
 .cw-glass {
@@ -598,4 +1037,24 @@ html[data-theme="light"] .cw-markdown pre {
 .cw-markdown pre code {
   padding: 0;
   background: transparent;
+}
+
+.cw-markdown-muted,
+.cw-markdown-muted p,
+.cw-markdown-muted li {
+  color: var(--cw-text-muted);
+}
+.cw-markdown-muted p {
+  margin: 0.2em 0;
+}
+.cw-markdown-muted p:first-child {
+  margin-top: 0;
+}
+.cw-markdown-muted p:last-child {
+  margin-bottom: 0;
+}
+
+.cw-fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, #000 56%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 56%, transparent 100%);
 }
