@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { RemoteTrustTier } from '@coveworker/shared';
-import { ChevronDown, ChevronRight, Cpu, Loader2, Server, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Cpu, HelpCircle, Loader2, Server, X } from 'lucide-react';
 import { api } from '../lib/api';
 import {
   buildBrowserPairingPayload,
@@ -11,6 +11,7 @@ import {
   submitRelayPairingClaim,
 } from '../lib/remote-hosts';
 import { useCoveStore } from '../store/useCoveStore';
+import { RemoteGuideModal } from './RemoteGuideModal';
 
 export const PairConnectModal: React.FC = () => {
   const {
@@ -57,6 +58,7 @@ export const PairConnectModal: React.FC = () => {
   const [connecting, setConnecting] = useState(false);
   const [stageText, setStageText] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   useEffect(() => {
     if (!pairModalOpen) return;
@@ -325,14 +327,25 @@ export const PairConnectModal: React.FC = () => {
             </button>
           </div>
 
-          <button
-            type="button"
-            aria-label="关闭"
-            onClick={handleClose}
-            className="rounded-lg p-1 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              title="查看联机与中继指引"
+              aria-label="联机指引"
+              onClick={() => setGuideOpen(true)}
+              className="rounded-lg p-1 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="关闭"
+              onClick={handleClose}
+              className="rounded-lg p-1 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {intent === 'cli' ? (
@@ -700,6 +713,11 @@ export const PairConnectModal: React.FC = () => {
           </form>
         )}
       </div>
+      <RemoteGuideModal
+        open={guideOpen}
+        initialTab="ways"
+        onClose={() => setGuideOpen(false)}
+      />
     </div>,
     document.body
   );

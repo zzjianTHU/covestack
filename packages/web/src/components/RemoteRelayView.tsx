@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Copy,
   Cpu,
@@ -31,12 +32,12 @@ import type {
 } from '@coveworker/shared';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
+import {
+  RemoteGuideModal,
+  SELF_HOST_AGENT_PROMPT,
+  type RemoteGuideTab,
+} from './RemoteGuideModal';
 import { InfoTooltip } from './ui/InfoTooltip';
-
-const SELF_HOST_AGENT_PROMPT = `请帮我在一台轻量服务器或 Cloudflare Workers 上部署 CoveStack 的无状态 WSS 中继服务（源码在本仓库 packages/relay/）：
-1. 如用 Docker：进入 packages/relay/deploy，设置 RELAY_SECRET（建议随机 32 位密钥），执行 docker compose up -d；并用 Caddy / Nginx / Cloudflare Tunnel 为该端口配置 HTTPS/WSS 域名。
-2. 如用 Cloudflare Workers：参考 packages/relay/deploy/README.md，复制 wrangler.toml.example 为 wrangler.toml，用 wrangler secret put RELAY_SECRET 设置密钥后执行 npx wrangler deploy。
-完成后告诉我最终的 wss://<你的域名> 与 RELAY_SECRET，我会填入 CoveStack 设置 → 远程与中继。`;
 
 function formatRemaining(expiresAt: number, now: number): string {
   const sec = Math.max(0, Math.floor((expiresAt - now) / 1000));
@@ -90,6 +91,12 @@ export const RemoteRelayView: React.FC = () => {
   const [policyDailyTokensK, setPolicyDailyTokensK] = useState(2000);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [instantSharing, setInstantSharing] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideTab, setGuideTab] = useState<RemoteGuideTab>('ways');
+  const openGuide = (tab: RemoteGuideTab = 'ways') => {
+    setGuideTab(tab);
+    setGuideOpen(true);
+  };
   const [instantShareResult, setInstantShareResult] = useState<{
     mode: 'relay' | 'direct';
     shareUrl: string;
@@ -442,6 +449,14 @@ export const RemoteRelayView: React.FC = () => {
           </button>
           <button
             type="button"
+            onClick={() => openGuide('ways')}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--cw-border)] bg-[var(--cw-surface)] px-3 py-1.5 text-xs text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>联机指引</span>
+          </button>
+          <button
+            type="button"
             disabled={refreshing}
             onClick={async () => {
               setRefreshing(true);
@@ -518,13 +533,22 @@ export const RemoteRelayView: React.FC = () => {
 
             <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
               <div>
-                <label className="mb-1 flex items-center gap-1.5 text-[var(--cw-text-muted)]">
-                  <span>中继服务器 URL (WSS Relay)</span>
-                  <InfoTooltip
-                    label="中继 URL 说明"
-                    content="开源项目默认留空；填入你自建 Docker 或 Cloudflare Workers 部署的 wss:// 地址。"
-                  />
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 text-[var(--cw-text-muted)]">
+                    <span>中继服务器 URL (WSS Relay)</span>
+                    <InfoTooltip
+                      label="中继 URL 说明"
+                      content="开源项目默认留空；填入你自建 Cloudflare Workers 或 Docker 部署的 wss:// 地址。"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => openGuide('relay')}
+                    className="text-[11px] text-sky-400 hover:underline"
+                  >
+                    如何获取？
+                  </button>
+                </div>
                 <input
                   value={relayUrl}
                   onChange={(e) => setRelayUrl(e.target.value)}
@@ -1272,6 +1296,11 @@ export const RemoteRelayView: React.FC = () => {
           </div>
         </div>
       </div>
+      <RemoteGuideModal
+        open={guideOpen}
+        initialTab={guideTab}
+        onClose={() => setGuideOpen(false)}
+      />
     </div>
   );
 };
