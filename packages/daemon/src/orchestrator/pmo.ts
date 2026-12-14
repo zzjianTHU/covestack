@@ -181,19 +181,6 @@ export function buildEffectiveSystemPrompt(params: {
     ].join('\n')
   );
 
-  if (params.role.isCoordinator) {
-    sections.push(
-      [
-        '[原生决策卡弹窗协议]',
-        '当涉及删数据、停服务、花钱、对外发消息、重大架构取舍或需要用户拍板确认时，严禁只用纯文本让用户回复 1/2/3。必须在回复末尾输出如下 JSON 代码块，前端会自动弹出可点击的原生决策卡并在用户拍板后回传结果：',
-        '```cove-decision',
-        '{"title":"决策标题","summary":"用 1-2 句人话说明影响范围与风险","riskType":"high_risk_guard","recommendation":"opt_1","options":[{"id":"opt_1","label":"方案一名称","consequence":"简述后果"},{"id":"opt_2","label":"方案二名称","consequence":"简述后果"}]}',
-        '```',
-        'riskType 可选值：normal | frontend_ux | high_risk_guard | review_limit | db_destructive。',
-      ].join('\n')
-    );
-  }
-
   const mergedSkills = new Map<string, { skill: SkillDescriptor; invoked: boolean }>();
   for (const skill of params.boundSkills ?? []) {
     mergedSkills.set(skill.name, { skill, invoked: false });
@@ -1144,6 +1131,7 @@ export class PmoOrchestrator {
                 payload: {
                   runId,
                   sessionId: params.session.id,
+                  projectId: params.project.id,
                   goalId: params.goalId,
                   roleId: params.role.id,
                   delta,
@@ -1158,6 +1146,7 @@ export class PmoOrchestrator {
               payload: {
                 runId,
                 sessionId: params.session.id,
+                projectId: params.project.id,
                 goalId: params.goalId,
                 roleId: params.role.id,
                 step,
@@ -1170,6 +1159,7 @@ export class PmoOrchestrator {
               payload: {
                 runId,
                 sessionId: params.session.id,
+                projectId: params.project.id,
                 goalId: params.goalId,
                 items,
               },
@@ -1389,77 +1379,6 @@ export class PmoOrchestrator {
     });
   }
 
-  private extractAndCreateDecision(
-    sessionId: string,
-    rawContent: string
-  ): { content: string; decision: Decision | null } {
-    const match = rawContent.match(/```cove-decision\s*([\s\S]*?)```/);
-    if (!match) return { content: rawContent, decision: null };
-
-    try {
-      const parsed = JSON.parse(match[1].trim()) as Record<string, unknown>;
-      const title = typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : '';
-      const summary =
-        typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : '';
-      const rawOptions = Array.isArray(parsed.options) ? parsed.options : [];
-      const options: DecisionOption[] = rawOptions
-        .map((o, idx) => {
-          if (!o || typeof o !== 'object') return null;
-          const rec = o as Record<string, unknown>;
-          const label = typeof rec.label === 'string' ? rec.label.trim() : '';
-          if (!label) return null;
-          return {
-            id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `opt_${idx + 1}`,
-            label,
-            consequence: typeof rec.consequence === 'string' ? rec.consequence.trim() : '',
-          };
-        })
-        .filter((x): x is DecisionOption => Boolean(x));
-
-      if (!title || options.length === 0) {
-        return { content: rawContent, decision: null };
-      }
-
-      const sess = this.getSessionOrThrow(sessionId);
-      const validRisks: DecisionRisk[] = [
-        'normal',
-        'frontend_ux',
-        'high_risk_guard',
-        'review_limit',
-        'db_destructive',
-      ];
-      const riskType: DecisionRisk = validRisks.includes(parsed.riskType as DecisionRisk)
-        ? (parsed.riskType as DecisionRisk)
-        : 'high_risk_guard';
-      const recommendation =
-        typeof parsed.recommendation === 'string' && options.some((o) => o.id === parsed.recommendation)
-          ? parsed.recommendation
-          : options[0].id;
-
-      const decision = createDecisionRecord(
-        this.db,
-        this.broadcast ?? (() => {}),
-        {
-          projectId: sess.projectId,
-          goalId: sess.goalId ?? null,
-          title,
-          summary: summary || title,
-          recommendation,
-          options,
-          riskType,
-        }
-      );
-
-      const stripped = rawContent.replace(match[0], '').trim();
-      return {
-        content: stripped || `已为你弹出决策卡「${decision.title}」，请在弹窗中拍板。`,
-        decision,
-      };
-    } catch {
-      return { content: rawContent, decision: null };
-    }
-  }
-
   private insertMessage(params: {
     sessionId: string;
     senderType: ChatMessage['senderType'];
@@ -1469,16 +1388,8 @@ export class PmoOrchestrator {
     mentions?: string[];
     metadata?: Record<string, unknown> | null;
   }): ChatMessage {
-    let finalContent = params.content;
-    let finalMetadata = params.metadata ? { ...params.metadata } : null;
-
-    if (params.senderType === 'role' && finalContent.includes('```cove-decision')) {
-      const extracted = this.extractAndCreateDecision(params.sessionId, finalContent);
-      finalContent = extracted.content;
-      if (extracted.decision) {
-        finalMetadata = { ...(finalMetadata || {}), decisionId: extracted.decision.id };
-      }
-    }
+    const finalContent = params.content;
+    const finalMetadata = params.metadata ? { ...params.metadata } : null;
 
     const id = `msg-${randomUUID().slice(0, 10)}`;
     const now = Date.now();
@@ -4195,61 +4106,82 @@ export class PmoOrchestrator {
         await Promise.all(advisorPromises);
       }
 
-      // 2) Dispatch writable specialists sequentially in isolated Git Worktree
-      for (const specRole of specialists) {
-        const childSess =
-          activeGoalId && !specRole.isCoordinator
-            ? this.summonTaskGenie(activeGoalId, specRole.id)
-            : !specRole.isCoordinator
-              ? this.ensureDirectMentionThread(session, specRole)
-              : null;
-        if (childSess) {
-          this.insertMessage({
-            sessionId: childSess.id,
-            senderType: 'user',
-            content: promptInput.content,
-            mentions: [specRole.slug],
-          });
-        }
+      // 2) Dispatch writable specialists in parallel across their isolated Git Worktrees / write locks
+      if (specialists.length > 0) {
         if (activeGoalId) {
           this.db
             .prepare(
               `UPDATE goals SET status = 'developing', assigned_role_id = COALESCE(assigned_role_id, ?), updated_at = ? WHERE id = ? AND status = 'not_started'`
             )
-            .run(specRole.id, Date.now(), activeGoalId);
+            .run(specialists[0].id, Date.now(), activeGoalId);
         }
+        const advisorHandoffContext =
+          handoffNotes.length > 0 ? `前置独立建议：\n${handoffNotes.join('\n\n')}` : '';
 
-        const specPrompt = [
-          `项目：${project.name}`,
-          `第一性原理：\n${project.firstPrinciples}`,
-          handoffNotes.length > 0 ? `前置独立建议：\n${handoffNotes.join('\n\n')}` : '',
-          `由 ${targetRole.name} 转派的明确任务：\n${promptInput.content}`,
-          '完成后请给出结构化短回执（做了什么、边界或风险、是否需要测试/审查）。',
-        ]
-          .filter(Boolean)
-          .join('\n\n');
+        const specialistOutcomes = await Promise.all(
+          specialists.map(async (specRole) => {
+            const childSess =
+              activeGoalId && !specRole.isCoordinator
+                ? this.summonTaskGenie(activeGoalId, specRole.id)
+                : !specRole.isCoordinator
+                  ? this.ensureDirectMentionThread(session, specRole)
+                  : null;
+            if (childSess) {
+              this.insertMessage({
+                sessionId: childSess.id,
+                senderType: 'user',
+                content: promptInput.content,
+                mentions: [specRole.slug],
+              });
+            }
 
-        const shouldUseWorktree =
-          Boolean(activeGoalId) ||
-          (specRole.permission === 'worktree_write' && !isReadOnlyReviewIntent(input.content));
+            const specPrompt = [
+              `项目：${project.name}`,
+              `第一性原理：\n${project.firstPrinciples}`,
+              advisorHandoffContext,
+              `由 ${targetRole.name} 转派的明确任务：\n${promptInput.content}`,
+              '完成后请给出结构化短回执（做了什么、边界或风险、是否需要测试/审查）。',
+            ]
+              .filter(Boolean)
+              .join('\n\n');
 
-        const res = await this.dispatchRoleTask({
-          session,
-          project,
-          role: specRole,
-          prompt: specPrompt,
-          goalId: activeGoalId,
-          permissionPreset: input.permissionPreset,
-          resumeSessionId: childSess?.externalSessionId,
-          externalSessionTargetId: childSess?.id,
-          useWorktree: shouldUseWorktree,
-          streamToChat: false,
-          invokedSkills,
-        });
-        runs.push(res.run);
-        if (childSess) {
-          this.saveRoleReplyMessage({
-            sessionId: childSess.id,
+            const shouldUseWorktree =
+              Boolean(activeGoalId) ||
+              (specRole.permission === 'worktree_write' && !isReadOnlyReviewIntent(input.content));
+
+            const res = await this.dispatchRoleTask({
+              session,
+              project,
+              role: specRole,
+              prompt: specPrompt,
+              goalId: activeGoalId,
+              permissionPreset: input.permissionPreset,
+              resumeSessionId: childSess?.externalSessionId,
+              externalSessionTargetId: childSess?.id,
+              useWorktree: shouldUseWorktree,
+              streamToChat: false,
+              invokedSkills,
+            });
+            return { specRole, childSess, shouldUseWorktree, res };
+          })
+        );
+
+        for (const { specRole, childSess, shouldUseWorktree, res } of specialistOutcomes) {
+          runs.push(res.run);
+          if (childSess) {
+            this.saveRoleReplyMessage({
+              sessionId: childSess.id,
+              roleId: specRole.id,
+              content: res.finalText,
+              collapsedTrace: res.trace,
+              metadata: {
+                kind: 'specialist_handoff',
+                degradedNotice: res.degradedNotice,
+              },
+            });
+          }
+          const savedSpec = this.saveRoleReplyMessage({
+            sessionId,
             roleId: specRole.id,
             content: res.finalText,
             collapsedTrace: res.trace,
@@ -4258,26 +4190,16 @@ export class PmoOrchestrator {
               degradedNotice: res.degradedNotice,
             },
           });
+          if (savedSpec) assistantMessages.push(savedSpec);
+          const formattedSpec = this.formatHandoffForCoordinator(
+            res.run.id,
+            `handoff:${specRole.slug}`,
+            res.finalText
+          );
+          handoffNotes.push(
+            `【${specRole.name} ${shouldUseWorktree ? '隔离工作树回执' : '主工作区回执'}】\n${formattedSpec}`
+          );
         }
-        const savedSpec = this.saveRoleReplyMessage({
-          sessionId,
-          roleId: specRole.id,
-          content: res.finalText,
-          collapsedTrace: res.trace,
-          metadata: {
-            kind: 'specialist_handoff',
-            degradedNotice: res.degradedNotice,
-          },
-        });
-        if (savedSpec) assistantMessages.push(savedSpec);
-        const formattedSpec = this.formatHandoffForCoordinator(
-          res.run.id,
-          `handoff:${specRole.slug}`,
-          res.finalText
-        );
-        handoffNotes.push(
-          `【${specRole.name} ${shouldUseWorktree ? '隔离工作树回执' : '主工作区回执'}】\n${formattedSpec}`
-        );
       }
 
       // 3) Coordinator synthesizes blind opinions + specialist handoffs into human-readable summary

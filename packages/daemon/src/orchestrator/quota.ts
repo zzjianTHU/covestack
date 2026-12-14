@@ -182,10 +182,10 @@ export class QuotaTracker {
       }
     }
 
-    // Prefer any online real CLI engine on this machine before ever falling back to mock
+    // Prefer any online real LOCAL CLI engine before falling back to mock (never silently spill onto a friend's/remote CLI)
     const priorityOrder: EngineConfig['type'][] = ['codex', 'claude', 'gemini', 'generic'];
     const allRealEngines = listEngines(this.db)
-      .filter((e) => e.type !== 'mock')
+      .filter((e) => e.type !== 'mock' && !e.envVars?.COVE_REMOTE_WORKER_ID)
       .sort((a, b) => {
         const ia = priorityOrder.indexOf(a.type);
         const ib = priorityOrder.indexOf(b.type);

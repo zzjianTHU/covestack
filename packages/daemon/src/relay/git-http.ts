@@ -1,5 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
@@ -7,6 +9,7 @@ import { buildEnrichedEnv } from '../config.js';
 
 const execFileAsync = promisify(execFile);
 const stagingPrefix = 'refs/cove-remote/';
+const baseSnapPrefix = 'refs/cove-base/';
 
 async function runGit(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
   const { stdout } = await execFileAsync('git', args, {
@@ -15,6 +18,69 @@ async function runGit(cwd: string, args: string[], env?: Record<string, string>)
     maxBuffer: 10 * 1024 * 1024,
   });
   return stdout.trim();
+}
+
+async function runGitBuffer(cwd: string, args: string[], env?: Record<string, string>): Promise<Buffer> {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd,
+    env: buildEnrichedEnv(env),
+    encoding: 'buffer',
+    maxBuffer: 25 * 1024 * 1024,
+  });
+  return stdout;
+}
+
+async function applyPatchToWorktree(cwd: string, patch: Buffer): Promise<void> {
+  if (patch.length === 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('git', ['apply', '--3way', '-'], {
+      cwd,
+      env: buildEnrichedEnv(),
+      stdio: ['pipe', 'ignore', 'pipe'],
+    });
+    const stderr: Buffer[] = [];
+    child.stderr.on('data', (c: Buffer) => stderr.push(c));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(Buffer.concat(stderr).toString('utf8') || `git apply failed (${code})`));
+    });
+    child.stdin.end(patch);
+  });
+}
+
+async function createDirtySnapshotRef(
+  cwd: string,
+  baseRef: string,
+  message: string,
+  name: string,
+  email: string
+): Promise<boolean> {
+  if (!(await runGit(cwd, ['status', '--porcelain', '--untracked-files=normal']))) return false;
+  const tmpIdx = path.join(os.tmpdir(), `cove-idx-${randomUUID().slice(0, 8)}`);
+  try {
+    await runGit(cwd, ['read-tree', 'HEAD'], { GIT_INDEX_FILE: tmpIdx });
+    await runGit(cwd, ['add', '-A'], { GIT_INDEX_FILE: tmpIdx });
+    const treeSha = await runGit(cwd, ['write-tree'], { GIT_INDEX_FILE: tmpIdx });
+    const commitSha = await runGit(
+      cwd,
+      ['commit-tree', treeSha, '-p', 'HEAD', '-m', message],
+      {
+        GIT_AUTHOR_NAME: name,
+        GIT_AUTHOR_EMAIL: email,
+        GIT_COMMITTER_NAME: name,
+        GIT_COMMITTER_EMAIL: email,
+      }
+    );
+    await runGit(cwd, ['update-ref', '--no-deref', baseRef, commitSha]);
+    return true;
+  } finally {
+    try {
+      fs.unlinkSync(tmpIdx);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 // Git uses exit code 1 for a missing ref/config entry or a negative ancestry test.
@@ -69,18 +135,26 @@ export async function prepareLocalWorktreeForRemote(
   }
   const stagingRef = stagingPrefix + runId;
   await checkStagingRef(cwd, stagingRef);
-  const branchName = (await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'HEAD';
-  const createdWipCommit = await commitIfDirty(
+  const headBranch = (await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'HEAD';
+  const headSha = await runGit(cwd, ['rev-parse', 'HEAD']);
+
+  // Package dirty local edits into a hidden snapshot ref instead of polluting A's current branch HEAD.
+  const baseRef = baseSnapPrefix + runId;
+  const createdWipCommit = await createDirtySnapshotRef(
     cwd,
+    baseRef,
     `[cove-wip:${runId}] Snapshot before remote execution`,
     'CoveStack',
     'local@covestack.local'
   );
-  const headSha = await runGit(cwd, ['rev-parse', 'HEAD']);
-  // Keep the dispatch target across daemon restarts without advertising an extra Git ref.
+  const syncRef = createdWipCommit ? baseRef : headBranch;
+
   const baseKey = `coveRemote.${stagingRef}.base`;
-  await runGit(cwd, ['config', '--local', baseKey, `${headSha} ${branchName}`]);
-  return { repoDir: cwd, branchName, headSha, stagingRef, createdWipCommit };
+  await runGit(
+    cwd,
+    ['config', '--local', baseKey, JSON.stringify({ headSha, branch: headBranch, baseRef: createdWipCommit ? baseRef : null })]
+  );
+  return { repoDir: cwd, branchName: syncRef, headSha, stagingRef, createdWipCommit };
 }
 
 export async function applyRemotePushToWorktree(
@@ -89,19 +163,57 @@ export async function applyRemotePushToWorktree(
 ): Promise<{ updated: boolean; newHeadSha: string; changedFiles: string[] }> {
   await checkStagingRef(cwd, stagingRef);
   const baseKey = `coveRemote.${stagingRef}.base`;
-  const base = await gitQuery(cwd, ['config', '--local', '--get', baseKey]);
+  const baseRaw = await gitQuery(cwd, ['config', '--local', '--get', baseKey]);
+  let expectedHead: string | null = null;
+  let expectedBranch: string | null = null;
+  let baseRef: string | null = null;
+  if (baseRaw) {
+    try {
+      const parsed = JSON.parse(baseRaw) as { headSha?: string; branch?: string; baseRef?: string | null };
+      expectedHead = parsed.headSha ?? null;
+      expectedBranch = parsed.branch ?? null;
+      baseRef = parsed.baseRef ?? null;
+    } catch {
+      const parts = baseRaw.split(' ');
+      expectedHead = parts[0] || null;
+      expectedBranch = parts[1] || null;
+    }
+  }
+
   const headSha = await runGit(cwd, ['rev-parse', 'HEAD']);
   let target: string | undefined;
+  let baseRefSha: string | null = null;
+  let appliedCleanly = false;
   try {
     if ((await gitQuery(cwd, ['show-ref', '--verify', '--quiet', stagingRef])) === null) {
+      appliedCleanly = true;
       return { updated: false, newHeadSha: headSha, changedFiles: [] };
     }
-    // Pin the object for both the diff and the update in case a second push races us.
     target = await runGit(cwd, ['show-ref', '--verify', '--hash', stagingRef]);
-    const branch = await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    if (base !== null && base !== `${headSha} ${branch}`) {
-      throw new Error('Local branch or HEAD changed since remote dispatch');
+    if (baseRef) {
+      baseRefSha = await gitQuery(cwd, ['show-ref', '--verify', '--hash', baseRef]);
     }
+    const branch = await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (expectedHead !== null && expectedBranch !== null && (headSha !== expectedHead || branch !== expectedBranch)) {
+      throw new Error(`Local branch or HEAD changed since remote dispatch; remote edits kept in ${stagingRef}`);
+    }
+
+    if (baseRefSha) {
+      const diff = await runGit(cwd, ['diff', '--name-only', baseRefSha, target, '--']);
+      const changedFiles = diff
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (changedFiles.length === 0) {
+        appliedCleanly = true;
+        return { updated: false, newHeadSha: headSha, changedFiles: [] };
+      }
+      const patch = await runGitBuffer(cwd, ['diff', '--binary', baseRefSha, target, '--']);
+      await applyPatchToWorktree(cwd, patch);
+      appliedCleanly = true;
+      return { updated: true, newHeadSha: headSha, changedFiles };
+    }
+
     const diff = await runGit(cwd, ['diff', '--name-only', 'HEAD', target, '--']);
     const changedFiles = diff
       .split(/\r?\n/)
@@ -110,10 +222,8 @@ export async function applyRemotePushToWorktree(
     try {
       await runGit(cwd, ['merge', '--ff-only', target]);
     } catch (err) {
-      // A failed fast-forward can also mean conflicting local edits. Only replace
-      // history for a non-FF result on the exact, clean checkout we dispatched.
       if (
-        !base ||
+        !baseRaw ||
         (await gitQuery(cwd, ['merge-base', '--is-ancestor', headSha, target])) !== null ||
         (await runGit(cwd, ['status', '--porcelain', '--untracked-files=normal'])) ||
         (await runGit(cwd, ['rev-parse', 'HEAD'])) !== headSha ||
@@ -123,11 +233,18 @@ export async function applyRemotePushToWorktree(
       }
       await runGit(cwd, ['reset', '--hard', target]);
     }
+    appliedCleanly = true;
     const newHeadSha = await runGit(cwd, ['rev-parse', 'HEAD']);
     return { updated: true, newHeadSha, changedFiles };
   } finally {
-    if (target) await runGit(cwd, ['update-ref', '--no-deref', '-d', stagingRef, target]);
-    if (base !== null) await runGit(cwd, ['config', '--local', '--unset', baseKey]);
+    // Only discard stagingRef and base snapshot once changes are safely applied (or none existed).
+    if (appliedCleanly) {
+      if (target) await runGit(cwd, ['update-ref', '--no-deref', '-d', stagingRef, target]).catch(() => {});
+      if (baseRef && baseRefSha) {
+        await runGit(cwd, ['update-ref', '--no-deref', '-d', baseRef, baseRefSha]).catch(() => {});
+      }
+      if (baseRaw !== null) await runGit(cwd, ['config', '--local', '--unset', baseKey]).catch(() => {});
+    }
   }
 }
 
@@ -261,17 +378,17 @@ export async function syncRepoFromRemoteProxy(options: {
 }): Promise<void> {
   const { proxyUrl, targetDir, branchName, gitEnv } = options;
   if (!fs.existsSync(path.join(targetDir, '.git'))) {
-    const parent = path.dirname(targetDir);
-    fs.mkdirSync(parent, { recursive: true });
-    const args = ['clone', '--depth=1', '--single-branch'];
-    if (branchName && branchName !== 'HEAD') args.push('--branch', branchName);
-    await runGit(parent, [...args, '--', proxyUrl, path.resolve(targetDir)], gitEnv);
+    fs.mkdirSync(targetDir, { recursive: true });
+    await runGit(targetDir, ['init'], gitEnv);
+    await runGit(targetDir, ['remote', 'add', 'origin', proxyUrl], gitEnv);
   } else {
     await runGit(targetDir, ['remote', 'set-url', 'origin', proxyUrl], gitEnv);
-    await runGit(targetDir, ['fetch', '--depth=1', '--', 'origin', branchName || 'HEAD'], gitEnv);
-    await runGit(targetDir, ['reset', '--hard', 'FETCH_HEAD'], gitEnv);
-    await runGit(targetDir, ['clean', '-fd', '-e', 'node_modules'], gitEnv);
   }
+  await runGit(targetDir, ['fetch', '--depth=1', '--', 'origin', branchName || 'HEAD'], gitEnv);
+  const workBranch =
+    !branchName || branchName === 'HEAD' || branchName.startsWith('refs/') ? 'cove-work' : branchName;
+  await runGit(targetDir, ['checkout', '-B', workBranch, 'FETCH_HEAD'], gitEnv);
+  await runGit(targetDir, ['clean', '-fd', '-e', 'node_modules'], gitEnv);
   // A detached clone may have no upstream. ORIG_HEAD can also change during the run.
   const head = await runGit(targetDir, ['rev-parse', 'HEAD'], gitEnv);
   await runGit(targetDir, ['config', '--local', 'coveRemote.syncBase', head], gitEnv);

@@ -27,6 +27,7 @@ export type ServerWsEvent =
       payload: {
         runId: string;
         sessionId: string;
+        projectId?: string | null;
         goalId?: string | null;
         roleId: string;
         delta: string;
@@ -37,6 +38,7 @@ export type ServerWsEvent =
       payload: {
         runId: string;
         sessionId: string;
+        projectId?: string | null;
         goalId?: string | null;
         roleId: string;
         step: TraceStep;
@@ -47,6 +49,7 @@ export type ServerWsEvent =
       payload: {
         runId?: string;
         sessionId: string;
+        projectId?: string | null;
         goalId?: string | null;
         items: PlanItem[];
       };

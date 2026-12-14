@@ -78,7 +78,9 @@ function extractEventProjectId(event: ServerWsEvent): string | null {
     case 'run:delta':
     case 'run:trace':
     case 'run:plan':
-      return null;
+      return event.payload.projectId ?? null;
+    case 'session:updated':
+      return event.payload.session.projectId;
     case 'run:status':
       return event.payload.run.projectId;
     case 'board:updated':

@@ -343,14 +343,18 @@ export function createDaemonRuntime(options: {
     const projectId =
       event.type === 'run:status'
         ? event.payload.run.projectId
-        : event.type === 'board:updated' ||
-            event.type === 'idea:updated' ||
-            event.type === 'delivery:updated' ||
-            event.type === 'loop:updated'
-          ? event.payload.projectId
-          : event.type === 'decision:created' || event.type === 'decision:resolved'
-            ? event.payload.decision.projectId
-            : null;
+        : event.type === 'session:updated'
+          ? event.payload.session.projectId
+          : event.type === 'run:delta' || event.type === 'run:trace' || event.type === 'run:plan'
+            ? event.payload.projectId ?? null
+            : event.type === 'board:updated' ||
+                event.type === 'idea:updated' ||
+                event.type === 'delivery:updated' ||
+                event.type === 'loop:updated'
+              ? event.payload.projectId
+              : event.type === 'decision:created' || event.type === 'decision:resolved'
+                ? event.payload.decision.projectId
+                : null;
     if (!projectId) {
       return event.type === 'roles:updated' || event.type === 'engine:health';
     }
@@ -393,7 +397,22 @@ export function createDaemonRuntime(options: {
   });
 
   app.use(createAccessControlGuard({ db, bridgeNonce: relayBridge.internalNonce }));
-  app.use(cors({ origin: (origin, callback) => callback(null, isAllowedOrigin(origin)) }));
+  app.use((req, res, next) =>
+    cors({
+      origin: (origin, callback) => {
+        if (
+          isAllowedOrigin(origin) ||
+          req.headers.authorization?.toLowerCase().startsWith('bearer cwdev_') ||
+          req.method === 'OPTIONS' ||
+          (req.method === 'POST' && req.path === '/api/relay/pair/claim')
+        ) {
+          callback(null, true);
+          return;
+        }
+        callback(null, false);
+      },
+    })(req, res, next)
+  );
   app.use(express.json({ limit: '25mb' }));
   app.use(createDeviceAuthzMiddleware(db));
 
@@ -1500,12 +1519,13 @@ export function createDaemonRuntime(options: {
           Boolean(x)
       );
     const sessRow = db
-      .prepare('SELECT goal_id FROM sessions WHERE id = ?')
-      .get(req.params.id) as { goal_id: string | null } | undefined;
+      .prepare('SELECT project_id, goal_id FROM sessions WHERE id = ?')
+      .get(req.params.id) as { project_id: string; goal_id: string | null } | undefined;
     broadcast({
       type: 'run:plan',
       payload: {
         sessionId: req.params.id,
+        projectId: sessRow?.project_id ?? null,
         goalId: sessRow?.goal_id ?? null,
         items,
       },
@@ -2795,7 +2815,13 @@ export function createDaemonRuntime(options: {
       return;
     }
 
-    const allowedTools = scope && scope.permission === 'read_only' ? readTools : undefined;
+    const scopeAllowed = scope?.allowedTools ? new Set(scope.allowedTools) : undefined;
+    const allowedTools =
+      scope && scope.permission === 'read_only'
+        ? scopeAllowed
+          ? new Set([...readTools].filter((t) => scopeAllowed.has(t)))
+          : readTools
+        : scopeAllowed;
     if (scope) {
       const forbidden = () =>
         res.status(403).json({
@@ -2817,24 +2843,52 @@ export function createDaemonRuntime(options: {
       ]) {
         if (value !== undefined && value !== scope.sessionId) return forbidden();
       }
-      if (
-        (args.goalId !== undefined && args.goalId !== scope.goalId) ||
-        (args.linkedGoalId !== undefined && args.linkedGoalId !== scope.goalId)
-      ) {
-        return forbidden();
+      if (scope.goalId) {
+        if (
+          (args.goalId !== undefined && args.goalId !== scope.goalId) ||
+          (args.linkedGoalId !== undefined && args.linkedGoalId !== scope.goalId)
+        ) {
+          return forbidden();
+        }
+      } else {
+        // Project-level sessions (e.g. Primary PMO) have no fixed goalId; validate that any
+        // referenced existing goal belongs to the same project instead of blocking on undefined.
+        for (const candidateGoalId of [args.goalId, args.linkedGoalId]) {
+          if (candidateGoalId !== undefined && candidateGoalId !== null) {
+            const gRow = db
+              .prepare('SELECT project_id FROM goals WHERE id = ?')
+              .get(String(candidateGoalId)) as { project_id: string } | undefined;
+            if (gRow && gRow.project_id !== scope.projectId) {
+              return forbidden();
+            }
+          }
+        }
       }
       if (req.body?.method === 'tools/call' && allowedTools && !allowedTools.has(toolName)) {
         return forbidden();
       }
-      if (
-        args.artifactId !== undefined &&
-        !db
-          .prepare(
-            'SELECT 1 FROM tool_artifacts a JOIN task_runs r ON a.run_id = r.id WHERE a.id = ? AND r.session_id = ?'
-          )
-          .get(String(args.artifactId).replace(/^#/, ''), scope.sessionId)
-      ) {
-        return forbidden();
+      if (args.artifactId !== undefined) {
+        const cleanArtifactId = String(args.artifactId).replace(/^#/, '');
+        const artifactAllowed = scope.goalId
+          ? db
+              .prepare(
+                `SELECT 1 FROM tool_artifacts a
+                 JOIN task_runs r ON a.run_id = r.id
+                 LEFT JOIN sessions s ON r.session_id = s.id
+                 WHERE a.id = ? AND r.project_id = ?
+                   AND (r.session_id = ? OR s.parent_session_id = ? OR r.goal_id = ?)`
+              )
+              .get(cleanArtifactId, scope.projectId, scope.sessionId, scope.sessionId, scope.goalId)
+          : db
+              .prepare(
+                `SELECT 1 FROM tool_artifacts a
+                 JOIN task_runs r ON a.run_id = r.id
+                 WHERE a.id = ? AND r.project_id = ?`
+              )
+              .get(cleanArtifactId, scope.projectId);
+        if (!artifactAllowed) {
+          return forbidden();
+        }
       }
       if (
         args.childSessionId !== undefined &&

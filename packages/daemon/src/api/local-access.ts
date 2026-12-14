@@ -123,6 +123,19 @@ export function createAccessControlGuard(options: {
       return;
     }
 
+    // Allow CORS preflight for remote Bearer-authenticated direct API calls while still
+    // blocking arbitrary unauthenticated cross-origin preflights (e.g. DNS rebinding / CSRF).
+    if (req.method === 'OPTIONS') {
+      const reqHeaders = String(req.headers['access-control-request-headers'] || '')
+        .toLowerCase()
+        .split(',')
+        .map((s) => s.trim());
+      if (reqHeaders.includes('authorization')) {
+        next();
+        return;
+      }
+    }
+
     // Pairing claims authenticate via single-use ticket secret + Ed25519 signature inside the handler.
     if (req.method === 'POST' && req.path === '/api/relay/pair/claim') {
       req.coveActor = { kind: 'local' };

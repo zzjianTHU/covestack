@@ -116,9 +116,17 @@ export class GenericCliAdapter implements CliAdapter {
     const isReadOnly =
       options.permission === 'read_only' || options.permissionPreset === 'read_only';
 
+    let resolvedDaemonUrl = options.mcpEnv?.COVE_DAEMON_URL || '';
+    if (!resolvedDaemonUrl && options.mcpHttpUrl) {
+      try {
+        resolvedDaemonUrl = new URL(options.mcpHttpUrl).origin;
+      } catch {
+        resolvedDaemonUrl = '';
+      }
+    }
     const dshApiHint =
-      isDsh && options.mcpHttpUrl && !options.resumeSessionId && options.mcpEnv
-        ? `\n\n[CoveWorker 控制面 HTTP API] 如需读写看板/发决策卡/派遣子角色，可用 curl 调用：DAEMON=${options.mcpEnv.COVE_DAEMON_URL || 'http://127.0.0.1:4321'}，PROJECT_ID=${options.mcpEnv.COVE_PROJECT_ID || ''}，SESSION_ID=${options.mcpEnv.COVE_SESSION_ID || ''}${options.mcpEnv.COVE_GOAL_ID ? `，GOAL_ID=${options.mcpEnv.COVE_GOAL_ID}` : ''}。常用端点：GET /api/projects/:id/board、POST /api/decisions、POST /api/subagents/spawn、POST /api/projects/:id/goals/clear（需 approved decisionId）。`
+      isDsh && resolvedDaemonUrl && !options.resumeSessionId && options.mcpEnv
+        ? `\n\n[CoveWorker 控制面 HTTP API] 如需读写看板/发决策卡/派遣子角色，可用 curl 调用：DAEMON=${resolvedDaemonUrl}，PROJECT_ID=${options.mcpEnv.COVE_PROJECT_ID || ''}，SESSION_ID=${options.mcpEnv.COVE_SESSION_ID || ''}${options.mcpEnv.COVE_GOAL_ID ? `，GOAL_ID=${options.mcpEnv.COVE_GOAL_ID}` : ''}。常用端点：GET /api/projects/:id/board、POST /api/decisions、POST /api/subagents/spawn、POST /api/projects/:id/goals/clear（需 approved decisionId）。`
         : '';
 
     const fullPrompt =

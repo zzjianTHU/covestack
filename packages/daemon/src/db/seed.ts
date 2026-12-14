@@ -428,19 +428,19 @@ export function seedDatabase(db: DbHandle, options: SeedOptions = {}): void {
       accept: 'role-reviewer',
     });
     const g2Stages = JSON.stringify({
-      plan: 'role-product',
+      plan: 'role-pmo',
       develop: 'role-frontend',
       test: 'role-tester',
       accept: 'role-reviewer',
     });
     const g3Stages = JSON.stringify({
-      plan: 'role-architect',
+      plan: 'role-pmo',
       develop: 'role-backend',
-      test: 'role-qa',
+      test: 'role-tester',
       accept: 'role-reviewer',
     });
     const g4Stages = JSON.stringify({
-      plan: 'role-architect',
+      plan: 'role-pmo',
       develop: 'role-backend',
       test: 'role-checker',
       accept: 'role-pmo',
@@ -616,10 +616,10 @@ export function seedDatabase(db: DbHandle, options: SeedOptions = {}): void {
   insertChannel.run('feishu', now);
 
   const defaultStageBackfill: Array<[string, Record<string, string>]> = [
-    ['goal-cli-bridge', { plan: 'role-pmo', develop: 'role-backend', test: 'role-qa', accept: 'role-reviewer' }],
-    ['goal-badge-ux', { plan: 'role-product', develop: 'role-frontend', test: 'role-qa', accept: 'role-reviewer' }],
-    ['goal-quota-fallback', { plan: 'role-architect', develop: 'role-backend', test: 'role-qa', accept: 'role-reviewer' }],
-    ['goal-remote-runner', { plan: 'role-architect', develop: 'role-backend', test: 'role-checker', accept: 'role-pmo' }],
+    ['goal-cli-bridge', { plan: 'role-pmo', develop: 'role-backend', test: 'role-tester', accept: 'role-reviewer' }],
+    ['goal-badge-ux', { plan: 'role-pmo', develop: 'role-frontend', test: 'role-tester', accept: 'role-reviewer' }],
+    ['goal-quota-fallback', { plan: 'role-pmo', develop: 'role-backend', test: 'role-tester', accept: 'role-reviewer' }],
+    ['goal-remote-runner', { plan: 'role-pmo', develop: 'role-backend', test: 'role-checker', accept: 'role-pmo' }],
   ];
   const backfillStmt = db.prepare(`
     UPDATE goals SET stage_assignments = ? WHERE id = ? AND (stage_assignments IS NULL OR stage_assignments = '' OR stage_assignments = '{}')

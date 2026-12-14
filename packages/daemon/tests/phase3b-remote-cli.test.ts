@@ -57,6 +57,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const mode = process.argv[2] || 'work';
+if (mode === '--version' || mode === '-v') {
+  console.log('1.0.0');
+  process.exit(0);
+}
 const cwd = process.argv[3] || process.cwd();
 
 if (mode === 'slow') {

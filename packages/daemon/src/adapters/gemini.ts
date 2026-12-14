@@ -386,20 +386,19 @@ export function createAgyStepParser(
 
 export class GeminiAdapter implements CliAdapter {
   type = 'gemini' as const;
-  private ensuredAgyMcpUrls = new Set<string>();
+  private lastRegisteredAgyMcpUrl: string | null = null;
 
   private async ensureAgyHttpMcp(bin: string, mcpHttpUrl: string, envVars?: Record<string, string>): Promise<void> {
-    let baseUrl = mcpHttpUrl;
     try {
-      const parsed = new URL(mcpHttpUrl);
-      baseUrl = `${parsed.origin}${parsed.pathname}`;
+      new URL(mcpHttpUrl);
     } catch {
       return;
     }
-    if (this.ensuredAgyMcpUrls.has(baseUrl)) return;
-    this.ensuredAgyMcpUrls.add(baseUrl);
+    if (this.lastRegisteredAgyMcpUrl === mcpHttpUrl) return;
+    this.lastRegisteredAgyMcpUrl = mcpHttpUrl;
     try {
-      await runQuickProbe(bin, ['mcp', 'add', '-t', 'http', 'coveworker', baseUrl], envVars, 3000);
+      await runQuickProbe(bin, ['mcp', 'remove', 'coveworker'], envVars, 2000).catch(() => {});
+      await runQuickProbe(bin, ['mcp', 'add', '-t', 'http', 'coveworker', mcpHttpUrl], envVars, 3000);
     } catch {
       // Non-fatal if agy rejects duplicate or sandbox forbids config write
     }

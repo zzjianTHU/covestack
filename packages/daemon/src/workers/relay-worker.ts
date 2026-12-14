@@ -26,9 +26,9 @@ import {
   signPayload,
 } from '../relay/identity.js';
 import {
+  getAllowedRemoteMcpTools,
   type HostToPeerFrame,
   type PeerToHostFrame,
-  REMOTE_MCP_ALLOWED_TOOLS,
 } from '../relay/remote-protocol.js';
 import { normalizeWsBaseUrl } from '../relay/transport.js';
 import type { WorkerRegistry } from './registry.js';
@@ -405,6 +405,7 @@ export class RelayWorkerNode implements WorkerNode {
       goalId: spec.goalId ?? null,
       permission: spec.permission,
       spawnDepth: 0,
+      allowedTools: Array.from(getAllowedRemoteMcpTools(this.trustTier)),
     });
 
     const steps: TraceStep[] = [];
@@ -652,7 +653,7 @@ export class RelayWorkerNode implements WorkerNode {
         };
         if (rpc.method === 'tools/call') {
           const toolName = String(rpc.params?.name || '');
-          if (!REMOTE_MCP_ALLOWED_TOOLS.has(toolName)) {
+          if (!getAllowedRemoteMcpTools(this.trustTier).has(toolName)) {
             this.tunnel?.send({
               kind: 'mcp:res',
               id: frame.id,
@@ -786,17 +787,41 @@ export class PeerWorkerManager {
       relayUrl = url.searchParams.get('relay') || relayUrl;
       directUrl = url.searchParams.get('direct') || directUrl;
       peerPubkey = url.searchParams.get('hostPubkey');
-      if (!ticketId || !secret || !roomId || !relayUrl) {
-        throw new Error('Pair URL must contain room, ticket, secret, and relay parameters');
+      if (!ticketId || !secret || (!relayUrl && !directUrl)) {
+        throw new Error('Pair URL must contain ticket, secret, and either relay(+room) or direct address');
       }
-      mode = 'relay';
-      deviceToken = await this.performRelayPairingClaim({
-        relayUrl,
-        relaySecret: input.relaySecret,
-        roomId,
-        ticketId,
-        secret,
-      });
+      if (relayUrl && roomId && !(input.mode === 'direct' && directUrl)) {
+        mode = 'relay';
+        deviceToken = await this.performRelayPairingClaim({
+          relayUrl,
+          relaySecret: input.relaySecret,
+          roomId,
+          ticketId,
+          secret,
+        });
+      } else if (directUrl) {
+        if (relayUrl && roomId && !deviceToken) {
+          deviceToken = await this.performRelayPairingClaim({
+            relayUrl,
+            relaySecret: input.relaySecret,
+            roomId,
+            ticketId,
+            secret,
+          });
+          mode = 'direct';
+        } else {
+          await this.submitDirectPairingClaim({
+            directUrl,
+            ticketId,
+            secret,
+          });
+          throw new Error(
+            '已向对端直连提交配对请求，请让对方在「设置 → 远程与中继」批准后，复制一次性 Device Token 并使用「已有 Token 直连」接入'
+          );
+        }
+      } else {
+        throw new Error('Pair URL with relay must include room parameter');
+      }
     }
 
     if (!deviceToken) {
@@ -983,6 +1008,45 @@ export class PeerWorkerManager {
       type: 'peer_workers:updated',
       payload: { peers: this.listPeers() },
     });
+  }
+
+  private async submitDirectPairingClaim(opts: {
+    directUrl: string;
+    ticketId: string;
+    secret: string;
+  }): Promise<void> {
+    const httpBase = opts.directUrl
+      .trim()
+      .replace(/^wss:/i, 'https:')
+      .replace(/^ws:/i, 'http:')
+      .replace(/\/+$/, '');
+    const ts = Date.now();
+    const sig = signPayload(
+      this.hostIdentity.privkeyPem,
+      buildPairingSignaturePayload({
+        ticketId: opts.ticketId,
+        secret: opts.secret,
+        peerPubkey: this.hostIdentity.pubkey,
+        displayName: this.hostIdentity.displayName,
+        timestamp: ts,
+      })
+    );
+    const res = await fetch(`${httpBase}/api/relay/pair/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ticketId: opts.ticketId,
+        secret: opts.secret,
+        peerPubkey: this.hostIdentity.pubkey,
+        displayName: this.hostIdentity.displayName,
+        signature: sig,
+        timestamp: ts,
+      }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(body.error || `Direct pair claim failed (${res.status})`);
+    }
   }
 
   private async performRelayPairingClaim(opts: {

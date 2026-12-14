@@ -103,7 +103,7 @@ export function buildGenieRecommendations(
       tier: 'strong',
       reason: '独立异构模型盲审，擅长抓出边界漏洞与回归风险',
     },
-    'role-qa': {
+    'role-tester': {
       order: ['codex', 'claude', 'gemini', 'dsh'],
       tier: 'balanced',
       reason: '擅长自动化测试脚本编写与命令实证校验',
@@ -123,7 +123,7 @@ export function buildGenieRecommendations(
       tier: 'balanced',
       reason: '大窗口阅读源码与技术资料速度快、归纳清晰',
     },
-    'role-fact-checker': {
+    'role-checker': {
       order: ['dsh', 'codex', 'gemini', 'claude'],
       tier: 'fast',
       reason: '响应快、性价比高，适合高频事实核查与短链路验证',

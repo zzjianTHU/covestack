@@ -21,9 +21,9 @@ import {
 } from './git-http.js';
 import type { NodeIdentity } from './identity.js';
 import {
+  getAllowedRemoteMcpTools,
   type HostToPeerFrame,
   type PeerToHostFrame,
-  REMOTE_MCP_ALLOWED_TOOLS,
 } from './remote-protocol.js';
 import {
   assessEngineSandboxCompatibility,
@@ -342,6 +342,7 @@ export class RemoteExecutorHost {
     let mcpProxyServer: http.Server | null = null;
     let apiKeyProxy: ApiKeyProxyHandle | null = null;
     let sandboxCleanup: (() => void) | null = null;
+    let sandboxCacheDir: string | null = null;
 
     try {
       const { server: gitSrv, baseUrl: gitProxyUrl } = await this.startGitHttpBridgeServer(
@@ -378,15 +379,22 @@ export class RemoteExecutorHost {
           apiKeyProxy = proxyPrep.proxy;
           execEngine = proxyPrep.engine;
         }
+        sandboxCacheDir = path.join(this.dataDir, 'peer-worktrees', `${msg.runId}.cache`);
+        fs.mkdirSync(sandboxCacheDir, { recursive: true });
         const sandboxDir = path.join(this.dataDir, 'peer-sandbox');
         const profile = writeTempSandboxProfile(sandboxDir, {
-          allowedWriteDirs: [worktreeDir],
+          allowedWriteDirs: [worktreeDir, sandboxCacheDir],
         });
         sandboxCleanup = profile.cleanup;
         execEngine.envVars = {
           ...execEngine.envVars,
           COVE_SANDBOX_PROFILE_PATH: profile.profilePath,
+          npm_config_cache: path.join(sandboxCacheDir, 'npm'),
+          XDG_CACHE_HOME: path.join(sandboxCacheDir, 'xdg'),
+          COREPACK_HOME: path.join(sandboxCacheDir, 'corepack'),
+          TMPDIR: path.join(sandboxCacheDir, 'tmp'),
         };
+        fs.mkdirSync(execEngine.envVars.TMPDIR, { recursive: true });
       }
 
       const adapter = getCliAdapter(execEngine.type);
@@ -482,6 +490,10 @@ export class RemoteExecutorHost {
       });
     } catch (err) {
       const stopped = jobInfo.status === 'stopped' || jobState.controller.signal.aborted;
+      if (!stopped) {
+        // Best-effort sync of partial edits before reporting non-abort failures
+        await this.flushPushChanges(jobState).catch(() => {});
+      }
       const errMsg = stopped
         ? '宿主机已中止该远程任务'
         : err instanceof Error
@@ -503,6 +515,9 @@ export class RemoteExecutorHost {
       this.broadcastLocal?.({ type: 'remote_job:updated', payload: { job: { ...jobInfo } } });
 
       sandboxCleanup?.();
+      if (sandboxCacheDir) {
+        fs.rmSync(sandboxCacheDir, { recursive: true, force: true });
+      }
       await apiKeyProxy?.close().catch(() => {});
       gitProxyServer?.closeAllConnections?.();
       await new Promise<void>((r) => (gitProxyServer ? gitProxyServer.close(() => r()) : r()));
@@ -667,7 +682,8 @@ export class RemoteExecutorHost {
           const rpc = rawBody ? (JSON.parse(rawBody) as { method?: string; params?: { name?: string }; id?: unknown }) : {};
           if (rpc.method === 'tools/call') {
             const toolName = String(rpc.params?.name || '');
-            if (!REMOTE_MCP_ALLOWED_TOOLS.has(toolName)) {
+            const allowedTools = getAllowedRemoteMcpTools(job.info.trustTier);
+            if (!allowedTools.has(toolName)) {
               res.writeHead(403, { 'content-type': 'application/json' });
               res.end(
                 JSON.stringify({
@@ -678,7 +694,12 @@ export class RemoteExecutorHost {
               );
               return;
             }
-            if (toolName === 'local_verify' || toolName.startsWith('tabbit_') || toolName.startsWith('desktop_')) {
+            if (
+              toolName === 'worktree_diff' ||
+              toolName === 'delivery_trigger' ||
+              toolName.startsWith('tabbit_') ||
+              toolName.startsWith('desktop_')
+            ) {
               await this.flushPushChanges(job).catch(() => {});
             }
           }

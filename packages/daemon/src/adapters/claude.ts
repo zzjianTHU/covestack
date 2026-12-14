@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { SubagentTraceInfo } from '@coveworker/shared';
 import {
   detectRateLimitMessage,
@@ -127,7 +131,26 @@ export class ClaudeAdapter implements CliAdapter {
       throw new Error('Claude Code CLI 未安装或不在 PATH 中');
     }
 
-    const args = buildClaudeRunArgs(options);
+    let tempMcpConfigPath: string | null = null;
+    let effectiveOptions = options;
+    if (!options.mcpConfigPath && options.mcpHttpUrl) {
+      tempMcpConfigPath = path.join(os.tmpdir(), `cove-claude-mcp-${randomUUID().slice(0, 8)}.json`);
+      fs.writeFileSync(
+        tempMcpConfigPath,
+        JSON.stringify({
+          mcpServers: {
+            coveworker: {
+              type: 'http',
+              url: options.mcpHttpUrl,
+            },
+          },
+        }),
+        'utf8'
+      );
+      effectiveOptions = { ...options, mcpConfigPath: tempMcpConfigPath };
+    }
+
+    const args = buildClaudeRunArgs(effectiveOptions);
 
     let accumulated = '';
     let resultText = '';
@@ -135,7 +158,9 @@ export class ClaudeAdapter implements CliAdapter {
     const stderrLines: string[] = [];
     const spawnedSubagents = new Map<string, SubagentTraceInfo>();
 
-    const code = await spawnLineBuffered({
+    let code = 1;
+    try {
+      code = await spawnLineBuffered({
       binary: bin,
       args,
       cwd: options.cwd,
@@ -312,7 +337,16 @@ export class ClaudeAdapter implements CliAdapter {
           options.onEvent({ type: 'rate_limit', message: line, cooldownMs: rl.cooldownMs });
         }
       },
-    });
+      });
+    } finally {
+      if (tempMcpConfigPath) {
+        try {
+          fs.unlinkSync(tempMcpConfigPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
 
     if (resultError) {
       throw new Error(resultError);

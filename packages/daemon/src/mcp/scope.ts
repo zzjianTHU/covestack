@@ -7,6 +7,7 @@ export interface RunScope {
   goalId?: string | null;
   permission: RolePermission;
   spawnDepth?: number;
+  allowedTools?: string[];
 }
 
 /**

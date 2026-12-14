@@ -6,17 +6,50 @@ import type {
   TraceStep,
 } from '@coveworker/shared';
 
-export const REMOTE_MCP_ALLOWED_TOOLS = new Set([
+export const REMOTE_FRIEND_MCP_ALLOWED_TOOLS = new Set([
   'board_read',
   'context_read',
   'context_publish',
   'plan_update',
   'ask_question',
   'pmo_report',
+  'subagent_spawn',
   'subagent_send',
   'genie_list',
-  'local_verify',
+  'worktree_diff',
+  'artifact_read',
+  'tabbit_diagnose',
+  'tabbit_open',
+  'tabbit_run',
+  'tabbit_finish',
 ]);
+
+export const REMOTE_SELF_24X7_MCP_ALLOWED_TOOLS = new Set([
+  ...REMOTE_FRIEND_MCP_ALLOWED_TOOLS,
+  'goal_upsert',
+  'goal_dependency',
+  'idea_triage',
+  'decision_create',
+  'lead_dispatch',
+  'role_dispatch',
+  'worktree_merge',
+  'delivery_trigger',
+  'desktop_status',
+  'desktop_screenshot',
+  'desktop_click',
+  'desktop_scroll',
+  'desktop_type',
+  'desktop_key',
+  'desktop_open_app',
+]);
+
+export const REMOTE_MCP_ALLOWED_TOOLS = REMOTE_FRIEND_MCP_ALLOWED_TOOLS;
+
+export function getAllowedRemoteMcpTools(trustTier: RemoteTrustTier): Set<string> {
+  return trustTier === 'self_24x7'
+    ? REMOTE_SELF_24X7_MCP_ALLOWED_TOOLS
+    : REMOTE_FRIEND_MCP_ALLOWED_TOOLS;
+}
 
 export type PeerToHostFrame =
   | { kind: 'peer:catalog_req'; id: string }
