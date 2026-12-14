@@ -13,6 +13,7 @@ import {
   mapTrustedDeviceRow,
   upsertProjectMember,
 } from './authz.js';
+import { verifyGitHubRepoPermission } from './github-authz.js';
 import {
   buildPairingSignaturePayload,
   type NodeIdentity,
@@ -202,6 +203,30 @@ export class PairingManager {
       type: 'pairing:pending',
       payload: { claim },
     });
+
+    if (claim.githubUsername && claim.projectId) {
+      const projRow = this.db
+        .prepare('SELECT repo_path FROM projects WHERE id = ?')
+        .get(claim.projectId) as { repo_path: string } | undefined;
+      if (projRow?.repo_path) {
+        void verifyGitHubRepoPermission(projRow.repo_path, claim.githubUsername)
+          .then((gh) => {
+            const cur = this.pendingClaims.get(claimId);
+            if (!cur || cur.request.status !== 'pending') return;
+            if (!gh.permission) return;
+            cur.request.githubVerified = gh.verified;
+            cur.request.githubPermission = gh.permission;
+            if (cur.request.kind === 'project_member' && gh.suggestedRole) {
+              cur.request.suggestedRole = gh.suggestedRole;
+            }
+            this.broadcast?.({
+              type: 'pairing:pending',
+              payload: { claim: { ...cur.request } },
+            });
+          })
+          .catch(() => {});
+      }
+    }
 
     return { ok: true, claim };
   }

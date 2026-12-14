@@ -7,6 +7,8 @@ import {
   RevokeDeviceSchema,
   SubmitPairingClaimSchema,
   UpdateCliSharePolicySchema,
+  UpdateProjectCollabSettingsSchema,
+  UpdateProjectMemberRoleSchema,
   UpdateRelayConfigSchema,
 } from '@coveworker/shared';
 import type { PeerWorkerManager } from '../workers/relay-worker.js';
@@ -15,8 +17,12 @@ import type { AuthedRequest } from '../api/local-access.js';
 import type { DbHandle } from '../db/database.js';
 import {
   authorize,
+  getProjectPmoCollabMode,
   listProjectMembers,
   listTrustedDevices,
+  removeProjectMember,
+  setProjectPmoCollabMode,
+  updateProjectMemberRole,
 } from './authz.js';
 import {
   loadRelayConfigFromDb,
@@ -49,7 +55,10 @@ function lookupProjectForResource(
       sub === 'delivery-profile' ||
       sub === 'delivery/run' ||
       sub === 'goals/clear' ||
-      sub === 'pmo/rotate';
+      sub === 'pmo/rotate' ||
+      sub === 'members' ||
+      sub.startsWith('members/') ||
+      sub === 'collab-settings';
     return { projectId, forceOwner: ownerOnlySub, exists };
   }
 
@@ -126,6 +135,14 @@ function lookupProjectForResource(
     return { projectId: row?.project_id ?? null, exists: Boolean(row) };
   }
 
+  m = path.match(/^\/api\/subagents\/([^/]+)(?:\/(.*))?$/);
+  if (m && m[1] !== 'spawn') {
+    const row = db.prepare('SELECT project_id FROM sessions WHERE id = ?').get(m[1]) as
+      | { project_id: string }
+      | undefined;
+    return { projectId: row?.project_id ?? null, exists: Boolean(row) };
+  }
+
   return null;
 }
 
@@ -173,8 +190,7 @@ export function createDeviceAuthzMiddleware(
       req.path === '/api/roles/apply-recommendation' ||
       (req.path.startsWith('/api/roles') && req.method !== 'GET') ||
       (req.path.startsWith('/api/skills/') && req.method !== 'GET') ||
-      (req.path === '/api/projects' && req.method === 'POST') ||
-      req.path.startsWith('/api/subagents/');
+      (req.path === '/api/projects' && req.method === 'POST');
 
     if (isOwnerOnlyHostRoute) {
       res.status(403).json({ error: 'Owner device permission required' });
@@ -218,10 +234,21 @@ export function createDeviceAuthzMiddleware(
       return;
     }
 
-    const bodyProjectId =
-      req.body && typeof req.body === 'object' && typeof (req.body as { projectId?: unknown }).projectId === 'string'
-        ? String((req.body as { projectId: string }).projectId)
+    const bodyRec = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
+    let bodyProjectId =
+      typeof bodyRec?.projectId === 'string' && bodyRec.projectId.trim()
+        ? bodyRec.projectId.trim()
         : null;
+    if (!bodyProjectId && typeof bodyRec?.parentSessionId === 'string' && bodyRec.parentSessionId.trim()) {
+      const sRow = db
+        .prepare('SELECT project_id FROM sessions WHERE id = ?')
+        .get(bodyRec.parentSessionId.trim()) as { project_id: string } | undefined;
+      bodyProjectId = sRow?.project_id ?? null;
+    }
+    if (req.path === '/api/subagents/spawn' && !bodyProjectId) {
+      res.status(403).json({ error: 'Project scope required to spawn subagent' });
+      return;
+    }
     if (bodyProjectId) {
       const decision = authorize(db, actor, bodyProjectId, 'contributor');
       if (!decision.allowed) {
@@ -328,6 +355,36 @@ export function registerRelayRoutes(options: {
 
   app.get('/api/projects/:id/members', (req, res) => {
     res.json(listProjectMembers(db, req.params.id));
+  });
+
+  app.patch('/api/projects/:id/members/:pubkey', (req, res) => {
+    const parsed = UpdateProjectMemberRoleSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return sendZodErr(res, parsed.error);
+    const ok = updateProjectMemberRole(
+      db,
+      req.params.id,
+      decodeURIComponent(req.params.pubkey),
+      parsed.data.role
+    );
+    if (!ok) return res.status(404).json({ error: 'Project member not found' });
+    res.json({ ok: true, members: listProjectMembers(db, req.params.id) });
+  });
+
+  app.delete('/api/projects/:id/members/:pubkey', (req, res) => {
+    const ok = removeProjectMember(db, req.params.id, decodeURIComponent(req.params.pubkey));
+    if (!ok) return res.status(404).json({ error: 'Project member not found' });
+    res.json({ ok: true, members: listProjectMembers(db, req.params.id) });
+  });
+
+  app.get('/api/projects/:id/collab-settings', (req, res) => {
+    res.json({ pmoCollabMode: getProjectPmoCollabMode(db, req.params.id) });
+  });
+
+  app.patch('/api/projects/:id/collab-settings', (req, res) => {
+    const parsed = UpdateProjectCollabSettingsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return sendZodErr(res, parsed.error);
+    const mode = setProjectPmoCollabMode(db, req.params.id, parsed.data.pmoCollabMode);
+    res.json({ pmoCollabMode: mode });
   });
 
   app.get('/api/relay/share-policy', (_req, res) => {

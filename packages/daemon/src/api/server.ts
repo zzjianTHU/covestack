@@ -120,6 +120,7 @@ import { QuotaTracker } from '../orchestrator/quota.js';
 import {
   authorize,
   ensureProjectOwner,
+  getProjectPmoCollabMode,
   listAccessibleProjectIds,
   type RequestActor,
 } from '../relay/authz.js';
@@ -1448,17 +1449,34 @@ export function createDaemonRuntime(options: {
     res.json(rows.map(mapMessageRow));
   });
 
-  app.post('/api/sessions/:id/chat', async (req: Request, res: Response) => {
+  app.post('/api/sessions/:id/chat', async (req: AuthedRequest, res: Response) => {
     const parsed = ChatRequestSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
     const sessionId = String(req.params.id);
     const sessRow = db
-      .prepare('SELECT id, pmo_role FROM sessions WHERE id = ?')
-      .get(sessionId) as { id: string; pmo_role?: string } | undefined;
+      .prepare('SELECT id, project_id, pmo_role FROM sessions WHERE id = ?')
+      .get(sessionId) as { id: string; project_id: string; pmo_role?: string } | undefined;
     if (sessRow?.pmo_role === 'archived_readonly') {
       return res.status(400).json({
         error: '该 PMO 班次已换班归档为只读，请切换到当前「PMO 指挥台」继续对话。',
       });
+    }
+    const chatPayload = { ...parsed.data };
+    if (
+      sessRow?.pmo_role === 'primary' &&
+      req.coveActor?.kind === 'device' &&
+      !req.coveActor.device.isOwnerDevice
+    ) {
+      const memberAuth = authorize(db, req.coveActor, sessRow.project_id, 'owner');
+      const collabMode = getProjectPmoCollabMode(db, sessRow.project_id);
+      if (collabMode === 'owner_only' && !memberAuth.allowed) {
+        return res.status(403).json({
+          error: '当前项目 PMO 指挥台已设为仅 Owner 可控，请在具体任务会话或新建任务中协作。',
+        });
+      }
+      if (!memberAuth.allowed) {
+        chatPayload.content = `[协作者 ${req.coveActor.device.displayName}] ${chatPayload.content}`;
+      }
     }
     const loopsForSession = db
       .prepare('SELECT id FROM loop_jobs WHERE session_id = ?')
@@ -1466,18 +1484,18 @@ export function createDaemonRuntime(options: {
     for (const lp of loopsForSession) {
       progressCircuit.recordHumanConfirmation(`loop:${lp.id}`);
     }
-    const isAsync = parsed.data.async === true || req.query.async === '1';
+    const isAsync = chatPayload.async === true || req.query.async === '1';
     if (isAsync) {
       if (!sessRow) {
         return res.status(404).json({ error: `Session not found: ${sessionId}` });
       }
-      void pmo.handleChat(sessionId, parsed.data).catch((err) => {
+      void pmo.handleChat(sessionId, chatPayload).catch((err) => {
         console.error('[CoveWorker Daemon] async chat failed:', err);
       });
       return res.status(202).json({ accepted: true, sessionId });
     }
     try {
-      const result = await pmo.handleChat(sessionId, parsed.data);
+      const result = await pmo.handleChat(sessionId, chatPayload);
       res.json(result);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Chat execution failed' });
@@ -1851,7 +1869,7 @@ export function createDaemonRuntime(options: {
     }
   });
 
-  app.post('/api/worktrees/:id/merge-local', async (req, res) => {
+  app.post('/api/worktrees/:id/merge-local', async (req: AuthedRequest, res) => {
     const wtId = String(req.params.id);
     const row = db
       .prepare('SELECT * FROM worktrees WHERE id = ?')
@@ -1896,6 +1914,19 @@ export function createDaemonRuntime(options: {
     }
 
     try {
+      let coAuthor: { displayName: string; email?: string | null } | null = null;
+      if (req.coveActor?.kind === 'device') {
+        const ghRow = db
+          .prepare(
+            'SELECT github_username FROM project_members WHERE project_id = ? AND peer_pubkey = ? AND revoked_at IS NULL'
+          )
+          .get(project.id, req.coveActor.device.peerPubkey) as { github_username?: string | null } | undefined;
+        const ghUser = ghRow?.github_username?.trim();
+        coAuthor = {
+          displayName: req.coveActor.device.displayName,
+          email: ghUser ? `${ghUser}@users.noreply.github.com` : 'collaborator@covestack.local',
+        };
+      }
       const result = await pmo.getWriteLock().withLock(`git-wt:${project.id}`, () =>
         mergeWorktreeToLocal({
           db,
@@ -1903,6 +1934,7 @@ export function createDaemonRuntime(options: {
           worktreeId: wtId,
           repoPath: project.repoPath,
           commitMessage: typeof body.commitMessage === 'string' ? body.commitMessage : undefined,
+          coAuthor,
         })
       );
       pmo.notifyPrimaryPmo(

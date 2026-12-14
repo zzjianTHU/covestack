@@ -497,3 +497,13 @@ export const ConnectPeerWorkerSchema = z.object({
   roomId: z.string().max(120).optional(),
   deviceToken: z.string().min(1).optional(),
 });
+
+export const PmoCollabModeSchema = z.enum(['open_queue', 'owner_only']);
+
+export const UpdateProjectMemberRoleSchema = z.object({
+  role: ProjectMemberRoleSchema,
+});
+
+export const UpdateProjectCollabSettingsSchema = z.object({
+  pmoCollabMode: PmoCollabModeSchema,
+});

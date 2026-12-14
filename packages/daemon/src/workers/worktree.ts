@@ -394,6 +394,10 @@ export interface MergeWorktreeOptions {
   worktreeId: string;
   repoPath: string;
   commitMessage?: string;
+  coAuthor?: {
+    displayName: string;
+    email?: string | null;
+  } | null;
 }
 
 export interface MergeWorktreeResult {
@@ -417,10 +421,14 @@ export async function mergeWorktreeToLocal(
     throw new Error('工作树已归档或目录不存在，无法合并');
   }
 
+  const coAuthorTrailer = opts.coAuthor?.displayName
+    ? `\n\nCo-authored-by: ${opts.coAuthor.displayName} <${opts.coAuthor.email || 'collaborator@covestack.local'}>`
+    : '';
+
   // Commit any dirty changes inside the isolated worktree first
   await commitWorktreeChangesIfDirty(
     wt.path,
-    opts.commitMessage || `chore(cove): checkpoint ${wt.branchName}`
+    `${opts.commitMessage || `chore(cove): checkpoint ${wt.branchName}`}${coAuthorTrailer}`
   );
 
   const targetBranch = await getCurrentBranch(opts.repoPath);
@@ -434,7 +442,7 @@ export async function mergeWorktreeToLocal(
       '--no-ff',
       wt.branchName,
       '-m',
-      opts.commitMessage || `Merge ${wt.branchName} into ${targetBranch}`,
+      `${opts.commitMessage || `Merge ${wt.branchName} into ${targetBranch}`}${coAuthorTrailer}`,
     ]);
   } catch (err) {
     try {

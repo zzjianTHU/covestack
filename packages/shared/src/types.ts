@@ -648,6 +648,7 @@ export interface AppUpdateState {
 }
 
 export type ProjectMemberRole = 'owner' | 'contributor' | 'observer';
+export type PmoCollabMode = 'open_queue' | 'owner_only';
 
 export type PairingTicketKind = 'owner_device' | 'project_member' | 'friend_cli';
 

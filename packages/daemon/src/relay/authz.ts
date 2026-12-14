@@ -1,4 +1,9 @@
-import type { ProjectMemberInfo, ProjectMemberRole, TrustedDeviceInfo } from '@coveworker/shared';
+import type {
+  PmoCollabMode,
+  ProjectMemberInfo,
+  ProjectMemberRole,
+  TrustedDeviceInfo,
+} from '@coveworker/shared';
 import type { DbHandle } from '../db/database.js';
 import { sha256Hex } from './identity.js';
 
@@ -250,4 +255,50 @@ export function listProjectMembers(db: DbHandle, projectId: string): ProjectMemb
     )
     .all(projectId) as Record<string, unknown>[];
   return rows.map(mapProjectMemberRow);
+}
+
+export function updateProjectMemberRole(
+  db: DbHandle,
+  projectId: string,
+  peerPubkey: string,
+  role: ProjectMemberRole
+): boolean {
+  const res = db
+    .prepare(
+      'UPDATE project_members SET role = ? WHERE project_id = ? AND peer_pubkey = ? AND revoked_at IS NULL'
+    )
+    .run(role, projectId, peerPubkey);
+  return Number(res.changes) > 0;
+}
+
+export function removeProjectMember(
+  db: DbHandle,
+  projectId: string,
+  peerPubkey: string
+): boolean {
+  const res = db
+    .prepare(
+      'UPDATE project_members SET revoked_at = ? WHERE project_id = ? AND peer_pubkey = ? AND revoked_at IS NULL'
+    )
+    .run(Date.now(), projectId, peerPubkey);
+  return Number(res.changes) > 0;
+}
+
+export function getProjectPmoCollabMode(db: DbHandle, projectId: string): PmoCollabMode {
+  const row = db
+    .prepare('SELECT value FROM app_settings WHERE key = ?')
+    .get(`pmo_collab_mode:${projectId}`) as { value: string } | undefined;
+  return row?.value === 'owner_only' ? 'owner_only' : 'open_queue';
+}
+
+export function setProjectPmoCollabMode(
+  db: DbHandle,
+  projectId: string,
+  mode: PmoCollabMode
+): PmoCollabMode {
+  db.prepare(
+    `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).run(`pmo_collab_mode:${projectId}`, mode, Date.now());
+  return mode;
 }
