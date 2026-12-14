@@ -1,8 +1,10 @@
+import type { AddressInfo } from 'node:net';
 import type { Express, NextFunction, Response } from 'express';
 import {
   ConnectPeerWorkerSchema,
   CreatePairingTicketSchema,
   type ProjectMemberRole,
+  type RemoteTrustTier,
   ResolvePairingClaimSchema,
   RevokeDeviceSchema,
   SubmitPairingClaimSchema,
@@ -11,6 +13,7 @@ import {
   UpdateProjectMemberRoleSchema,
   UpdateRelayConfigSchema,
 } from '@coveworker/shared';
+import { detectLocalNetworkAddresses } from '../config.js';
 import type { PeerWorkerManager } from '../workers/relay-worker.js';
 import type { RemoteExecutorHost } from './remote-executor.js';
 import type { AuthedRequest } from '../api/local-access.js';
@@ -271,6 +274,7 @@ export function registerRelayRoutes(options: {
   relayBridge: RelayBridgeClient;
   remoteExecutor?: RemoteExecutorHost;
   peerWorkerManager?: PeerWorkerManager;
+  getServerAddress?: () => string | AddressInfo | null;
 }): void {
   const {
     app,
@@ -280,6 +284,7 @@ export function registerRelayRoutes(options: {
     relayBridge,
     remoteExecutor,
     peerWorkerManager,
+    getServerAddress,
   } = options;
 
   app.get('/api/relay/status', (_req, res) => {
@@ -396,6 +401,85 @@ export function registerRelayRoutes(options: {
     const parsed = UpdateCliSharePolicySchema.safeParse(req.body ?? {});
     if (!parsed.success) return sendZodErr(res, parsed.error);
     res.json(remoteExecutor.updateSharePolicy(parsed.data));
+  });
+
+  app.post('/api/relay/instant-share', (req, res) => {
+    if (!remoteExecutor) return res.status(501).json({ error: 'Remote executor unavailable' });
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      trustTier?: RemoteTrustTier;
+      label?: string;
+      expiresInHours?: number;
+    };
+    const nextTier: RemoteTrustTier | undefined =
+      body.trustTier === 'self_24x7' || body.trustTier === 'friend' ? body.trustTier : undefined;
+    const policy = remoteExecutor.updateSharePolicy({
+      enabled: true,
+      ...(nextTier ? { trustTier: nextTier } : {}),
+    });
+
+    const offers = remoteExecutor.listSharableOffers(policy.trustTier);
+    const runtime = relayBridge.getStatus();
+    const { config } = loadRelayConfigFromDb(db);
+    const addr = getServerAddress?.();
+    const listenPort = addr && typeof addr === 'object' ? addr.port : Number(process.env.COVE_PORT || 4321);
+    const listenHost = addr && typeof addr === 'object' ? addr.address : '127.0.0.1';
+    const lanBound =
+      listenHost === '0.0.0.0' ||
+      listenHost === '::' ||
+      (listenHost !== '127.0.0.1' && listenHost !== '::1' && listenHost !== 'localhost');
+    const netAddrs = detectLocalNetworkAddresses();
+    const bestIp = netAddrs.tailscaleIp || netAddrs.lanIp || '127.0.0.1';
+
+    if (runtime.connected && config.relayUrl.trim()) {
+      const ticket = pairingManager.createTicket({
+        kind: 'friend_cli',
+        ttlSec: 300,
+        dailyRunLimit: policy.defaultDailyRunLimit,
+        dailyTokenLimit: policy.defaultDailyTokenLimit,
+      });
+      res.status(201).json({
+        mode: 'relay' as const,
+        shareUrl: ticket.pairUrl,
+        expiresAt: ticket.expiresAt,
+        offersCount: offers.length,
+        policy,
+        lanBound,
+        detectedAddress: bestIp,
+        listenPort,
+      });
+      return;
+    }
+
+    const baseDirectUrl = config.directUrl.trim() || `http://${bestIp}:${listenPort}`;
+    const issued = pairingManager.issueInstantDirectDeviceToken({
+      displayName:
+        body.label?.trim() ||
+        (policy.trustTier === 'self_24x7' ? '24×7 一键接入' : '好友一键接入'),
+      dailyRunLimit: policy.defaultDailyRunLimit,
+      dailyTokenLimit: policy.defaultDailyTokenLimit,
+      expiresInHours:
+        typeof body.expiresInHours === 'number' && body.expiresInHours > 0
+          ? body.expiresInHours
+          : policy.trustTier === 'self_24x7'
+            ? 24 * 30
+            : 24,
+    });
+    const params = new URLSearchParams({
+      url: baseDirectUrl,
+      token: issued.deviceToken,
+      tier: policy.trustTier,
+      name: hostIdentity.displayName,
+    });
+    res.status(201).json({
+      mode: 'direct' as const,
+      shareUrl: `coveworker://direct?${params.toString()}`,
+      expiresAt: issued.expiresAt,
+      offersCount: offers.length,
+      policy,
+      lanBound,
+      detectedAddress: bestIp,
+      listenPort,
+    });
   });
 
   app.get('/api/relay/hosted-jobs', (_req, res) => {

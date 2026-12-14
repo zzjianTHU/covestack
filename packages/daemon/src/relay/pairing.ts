@@ -377,6 +377,55 @@ export class PairingManager {
     return { ok: true, approved: true, device, deviceToken };
   }
 
+  issueInstantDirectDeviceToken(input: {
+    displayName?: string;
+    dailyRunLimit?: number | null;
+    dailyTokenLimit?: number | null;
+    expiresInHours?: number | null;
+  }): { device: TrustedDeviceInfo; deviceToken: string; expiresAt: number | null } {
+    const now = Date.now();
+    const deviceId = `dev_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const deviceToken = `cwdev_${crypto.randomBytes(32).toString('base64url')}`;
+    const tokenHash = sha256Hex(deviceToken);
+    const syntheticPubkey = `instant_${randomUUID().replace(/-/g, '')}`;
+    const displayName = input.displayName?.trim() || `快捷接入 ${new Date(now).toLocaleTimeString()}`;
+    const expiresAt =
+      input.expiresInHours != null && input.expiresInHours > 0
+        ? now + Math.round(input.expiresInHours * 3_600_000)
+        : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO trusted_devices (
+          id, peer_pubkey, display_name, is_owner_device, token_hash, relay_scopes_json,
+          expires_at, daily_run_limit, daily_token_limit, active, last_seen_at, created_at
+        ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, 1, NULL, ?)`
+      )
+      .run(
+        deviceId,
+        syntheticPubkey,
+        displayName,
+        tokenHash,
+        JSON.stringify(['friend_cli']),
+        expiresAt,
+        input.dailyRunLimit ?? null,
+        input.dailyTokenLimit ?? null,
+        now
+      );
+
+    const deviceRow = this.db
+      .prepare('SELECT * FROM trusted_devices WHERE id = ?')
+      .get(deviceId) as Record<string, unknown>;
+    const device = mapTrustedDeviceRow(deviceRow);
+
+    this.broadcast?.({
+      type: 'device:updated',
+      payload: { devices: listTrustedDevices(this.db) },
+    });
+
+    return { device, deviceToken, expiresAt };
+  }
+
   revokeDevice(deviceId: string): boolean {
     const existing = this.db
       .prepare('SELECT id, peer_pubkey FROM trusted_devices WHERE id = ?')

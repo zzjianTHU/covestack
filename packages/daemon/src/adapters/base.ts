@@ -53,23 +53,76 @@ export interface CliAdapter {
   run(options: AdapterRunOptions): Promise<string>;
 }
 
-/** Resolve executable binary in enriched PATH without throwing. */
+function isExecutableFile(candidate: string): boolean {
+  try {
+    const stat = fs.statSync(candidate);
+    if (!stat.isFile()) return false;
+    if (process.platform === 'win32') return true;
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve Windows .cmd/.bat shims cleanly. For standard npm/pnpm Node shims, unwrap directly
+ * to `node <entry.js>` so multi-line prompts with quotes/newlines never break in cmd.exe.
+ */
+export function resolveSpawnCommand(
+  binary: string,
+  args: string[]
+): { command: string; args: string[]; shell: boolean } {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(binary)) {
+    try {
+      const stat = fs.statSync(binary);
+      if (stat.isFile() && stat.size < 8192) {
+        const content = fs.readFileSync(binary, 'utf8');
+        const m = content.match(/"%(?:~?dp0|basedir)%[\\/]([^"\r\n]+\.(?:[cm]?js))"/i);
+        if (m?.[1]) {
+          const scriptPath = path.resolve(path.dirname(binary), m[1]);
+          if (fs.existsSync(scriptPath)) {
+            return { command: process.execPath, args: [scriptPath, ...args], shell: false };
+          }
+        }
+      }
+    } catch {
+      // fall through to shell spawn
+    }
+    return { command: binary, args, shell: true };
+  }
+  return { command: binary, args, shell: false };
+}
+
+/** Resolve executable binary in enriched PATH without throwing (cross-platform: macOS/Linux/Windows). */
 export function resolveBinary(binaryNameOrPath: string, extraEnv?: Record<string, string>): string | null {
   if (!binaryNameOrPath || binaryNameOrPath.startsWith('builtin://')) {
     return binaryNameOrPath || null;
   }
+  const isWin = process.platform === 'win32';
+  const winExts = ['.exe', '.cmd', '.bat', '.com'];
+  const hasExt = Boolean(path.extname(binaryNameOrPath));
+
   if (path.isAbsolute(binaryNameOrPath)) {
-    return fs.existsSync(binaryNameOrPath) ? binaryNameOrPath : null;
+    if (isWin && !hasExt) {
+      for (const ext of winExts) {
+        const withExt = `${binaryNameOrPath}${ext}`;
+        if (isExecutableFile(withExt)) return withExt;
+      }
+    }
+    return isExecutableFile(binaryNameOrPath) ? binaryNameOrPath : null;
   }
+
   const env = buildEnrichedEnv(extraEnv);
-  const dirs = (env.PATH || '').split(path.delimiter).filter(Boolean);
+  const dirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
+  const suffixes = isWin ? (hasExt ? [''] : [...winExts, '']) : [''];
+
   for (const dir of dirs) {
-    const candidate = path.join(dir, binaryNameOrPath);
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
-    } catch {
-      // continue searching
+    for (const ext of suffixes) {
+      const candidate = path.join(dir, `${binaryNameOrPath}${ext}`);
+      if (isExecutableFile(candidate)) {
+        return candidate;
+      }
     }
   }
   return null;
@@ -94,9 +147,11 @@ export function runQuickProbe(
     let stderr = '';
     let settled = false;
 
-    const child = spawn(binary, args, {
+    const resolved = resolveSpawnCommand(binary, args);
+    const child = spawn(resolved.command, resolved.args, {
       env: buildEnrichedEnv(extraEnv),
       stdio: ['ignore', 'pipe', 'pipe'],
+      ...(resolved.shell ? { shell: true } : {}),
     });
 
     const timer = setTimeout(() => {
@@ -164,15 +219,19 @@ export function spawnLineBuffered(opts: SpawnStreamingOptions): Promise<number> 
       process.platform === 'darwin' &&
       Boolean(sandboxProfile) &&
       fs.existsSync('/usr/bin/sandbox-exec');
-    const command = useDarwinSandbox ? '/usr/bin/sandbox-exec' : opts.binary;
-    const commandArgs = useDarwinSandbox
-      ? ['-f', sandboxProfile as string, opts.binary, ...opts.args]
-      : opts.args;
+    const resolved = useDarwinSandbox
+      ? {
+          command: '/usr/bin/sandbox-exec',
+          args: ['-f', sandboxProfile as string, opts.binary, ...opts.args],
+          shell: false,
+        }
+      : resolveSpawnCommand(opts.binary, opts.args);
 
-    const child = spawn(command, commandArgs, {
+    const child = spawn(resolved.command, resolved.args, {
       cwd: opts.cwd,
       env: buildEnrichedEnv(childEnvVars),
       stdio: ['ignore', 'pipe', 'pipe'],
+      ...(resolved.shell ? { shell: true } : {}),
     });
 
     let stdoutBuf = '';

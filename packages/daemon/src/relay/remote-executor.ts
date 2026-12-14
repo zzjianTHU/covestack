@@ -137,32 +137,19 @@ export class RemoteExecutorHost {
     }
   }
 
-  buildCatalog(callerDevice: TrustedDeviceInfo): {
-    offers: SharedCliOffer[];
-    trustTier: RemoteTrustTier;
-    nodeName: string;
-  } {
+  listSharableOffers(trustTierOverride?: RemoteTrustTier): SharedCliOffer[] {
     const policy = this.getSharePolicy();
-    const trustTier: RemoteTrustTier = callerDevice.isOwnerDevice
-      ? 'self_24x7'
-      : policy.trustTier;
-
-    if (!policy.enabled && !callerDevice.isOwnerDevice) {
-      return { offers: [], trustTier, nodeName: this.hostIdentity.displayName };
-    }
-
+    const trustTier: RemoteTrustTier = trustTierOverride ?? policy.trustTier;
+    const explicitAll = policy.sharedEngineIds.length === 0;
     const engines = listEngines(this.db).filter(
       (e) =>
         !e.envVars?.COVE_REMOTE_WORKER_ID &&
         !e.binaryPath.startsWith('remote://') &&
-        (policy.sharedEngineIds.length === 0
-          ? callerDevice.isOwnerDevice
-          : policy.sharedEngineIds.includes(e.id))
+        (explicitAll ? e.id !== 'mock' : policy.sharedEngineIds.includes(e.id))
     );
 
     const offers: SharedCliOffer[] = [];
     for (const eng of engines) {
-      if (!policy.sharedEngineIds.includes(eng.id) && !callerDevice.isOwnerDevice) continue;
       if (eng.healthStatus === 'missing' || eng.healthStatus === 'broken') continue;
       const assess = assessEngineSandboxCompatibility(eng);
       if (trustTier === 'friend' && !assess.sandboxSupported) continue;
@@ -177,7 +164,24 @@ export class RemoteExecutorHost {
         sandboxReason: assess.reason,
       });
     }
+    return offers;
+  }
 
+  buildCatalog(callerDevice: TrustedDeviceInfo): {
+    offers: SharedCliOffer[];
+    trustTier: RemoteTrustTier;
+    nodeName: string;
+  } {
+    const policy = this.getSharePolicy();
+    const trustTier: RemoteTrustTier = callerDevice.isOwnerDevice
+      ? 'self_24x7'
+      : policy.trustTier;
+
+    if (!policy.enabled && !callerDevice.isOwnerDevice) {
+      return { offers: [], trustTier, nodeName: this.hostIdentity.displayName };
+    }
+
+    const offers = this.listSharableOffers(trustTier);
     return {
       offers,
       trustTier,
@@ -256,7 +260,11 @@ export class RemoteExecutorHost {
     if (!policy.enabled && !device.isOwnerDevice) {
       return failBeforeStart('宿主机未开启共享算力');
     }
-    if (!policy.sharedEngineIds.includes(msg.engineId) && !device.isOwnerDevice) {
+    if (
+      policy.sharedEngineIds.length > 0 &&
+      !policy.sharedEngineIds.includes(msg.engineId) &&
+      !device.isOwnerDevice
+    ) {
       return failBeforeStart(`引擎 ${msg.engineId} 未列入共享白名单`);
     }
 
@@ -372,7 +380,7 @@ export class RemoteExecutorHost {
         envVars: { ...(rawEngine.envVars ?? {}) },
       };
 
-      // Never expose real API keys inside sandbox child process env
+      // Never expose real API keys inside sandbox child process env; apply macOS Seatbelt on darwin
       if (shouldSandbox) {
         const proxyPrep = await this.prepareApiKeyProxy(execEngine);
         if (proxyPrep) {
@@ -381,14 +389,19 @@ export class RemoteExecutorHost {
         }
         sandboxCacheDir = path.join(this.dataDir, 'peer-worktrees', `${msg.runId}.cache`);
         fs.mkdirSync(sandboxCacheDir, { recursive: true });
-        const sandboxDir = path.join(this.dataDir, 'peer-sandbox');
-        const profile = writeTempSandboxProfile(sandboxDir, {
-          allowedWriteDirs: [worktreeDir, sandboxCacheDir],
-        });
-        sandboxCleanup = profile.cleanup;
+        if (process.platform === 'darwin') {
+          const sandboxDir = path.join(this.dataDir, 'peer-sandbox');
+          const profile = writeTempSandboxProfile(sandboxDir, {
+            allowedWriteDirs: [worktreeDir, sandboxCacheDir],
+          });
+          sandboxCleanup = profile.cleanup;
+          execEngine.envVars = {
+            ...execEngine.envVars,
+            COVE_SANDBOX_PROFILE_PATH: profile.profilePath,
+          };
+        }
         execEngine.envVars = {
           ...execEngine.envVars,
-          COVE_SANDBOX_PROFILE_PATH: profile.profilePath,
           npm_config_cache: path.join(sandboxCacheDir, 'npm'),
           XDG_CACHE_HOME: path.join(sandboxCacheDir, 'xdg'),
           COREPACK_HOME: path.join(sandboxCacheDir, 'corepack'),

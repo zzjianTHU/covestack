@@ -101,12 +101,18 @@ export function assessEngineSandboxCompatibility(engine: EngineConfig): EngineSa
     case 'generic':
       return { sandboxSupported: true, authMode: 'oauth_or_config_file' };
     case 'gemini':
+      if (process.platform !== 'darwin') {
+        return { sandboxSupported: true, authMode: 'oauth_or_config_file' };
+      }
       return {
         sandboxSupported: false,
         authMode: 'oauth_or_config_file',
         reason: 'macOS Keychain OAuth 态不可按条目隔离，仅限 24×7 自有节点或改配 API 分身借出',
       };
     case 'claude':
+      if (process.platform !== 'darwin') {
+        return { sandboxSupported: true, authMode: 'oauth_or_config_file' };
+      }
       return {
         sandboxSupported: false,
         authMode: 'oauth_or_config_file',

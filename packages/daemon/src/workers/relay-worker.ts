@@ -779,28 +779,43 @@ export class PeerWorkerManager {
     let deviceToken = input.deviceToken?.trim() || '';
     let peerPubkey: string | null = null;
 
+    let effectiveName = input.name;
+    let effectiveTier = input.trustTier;
+
     if (input.pairUrl?.trim()) {
       const url = new URL(input.pairUrl.trim());
-      const ticketId = url.searchParams.get('ticket') || '';
-      const secret = url.searchParams.get('secret') || '';
-      roomId = url.searchParams.get('room') || roomId;
-      relayUrl = url.searchParams.get('relay') || relayUrl;
-      directUrl = url.searchParams.get('direct') || directUrl;
-      peerPubkey = url.searchParams.get('hostPubkey');
-      if (!ticketId || !secret || (!relayUrl && !directUrl)) {
-        throw new Error('Pair URL must contain ticket, secret, and either relay(+room) or direct address');
-      }
-      if (relayUrl && roomId && !(input.mode === 'direct' && directUrl)) {
-        mode = 'relay';
-        deviceToken = await this.performRelayPairingClaim({
-          relayUrl,
-          relaySecret: input.relaySecret,
-          roomId,
-          ticketId,
-          secret,
-        });
-      } else if (directUrl) {
-        if (relayUrl && roomId && !deviceToken) {
+      const directParamUrl = url.searchParams.get('url') || '';
+      const directParamToken = url.searchParams.get('token') || '';
+      if (
+        (url.protocol === 'coveworker:' && url.hostname === 'direct') ||
+        (directParamUrl && directParamToken.startsWith('cwdev_'))
+      ) {
+        if (!directParamUrl || !directParamToken) {
+          throw new Error('Direct share URL must contain url and token parameters');
+        }
+        mode = 'direct';
+        directUrl = directParamUrl;
+        deviceToken = directParamToken;
+        const urlTier = url.searchParams.get('tier');
+        if (urlTier === 'self_24x7' || urlTier === 'friend') {
+          effectiveTier = urlTier;
+        }
+        const urlName = url.searchParams.get('name')?.trim();
+        if (urlName && (!effectiveName || effectiveName === '好友的 Mac' || effectiveName === '远程 CLI 节点')) {
+          effectiveName = urlName;
+        }
+      } else {
+        const ticketId = url.searchParams.get('ticket') || '';
+        const secret = url.searchParams.get('secret') || '';
+        roomId = url.searchParams.get('room') || roomId;
+        relayUrl = url.searchParams.get('relay') || relayUrl;
+        directUrl = url.searchParams.get('direct') || directUrl;
+        peerPubkey = url.searchParams.get('hostPubkey');
+        if (!ticketId || !secret || (!relayUrl && !directUrl)) {
+          throw new Error('Pair URL must contain ticket, secret, and either relay(+room) or direct address');
+        }
+        if (relayUrl && roomId && !(input.mode === 'direct' && directUrl)) {
+          mode = 'relay';
           deviceToken = await this.performRelayPairingClaim({
             relayUrl,
             relaySecret: input.relaySecret,
@@ -808,19 +823,29 @@ export class PeerWorkerManager {
             ticketId,
             secret,
           });
-          mode = 'direct';
+        } else if (directUrl) {
+          if (relayUrl && roomId && !deviceToken) {
+            deviceToken = await this.performRelayPairingClaim({
+              relayUrl,
+              relaySecret: input.relaySecret,
+              roomId,
+              ticketId,
+              secret,
+            });
+            mode = 'direct';
+          } else {
+            await this.submitDirectPairingClaim({
+              directUrl,
+              ticketId,
+              secret,
+            });
+            throw new Error(
+              '已向对端直连提交配对请求，请让对方在「设置 → 远程与中继」批准后，复制一次性 Device Token 并使用「已有 Token 直连」接入'
+            );
+          }
         } else {
-          await this.submitDirectPairingClaim({
-            directUrl,
-            ticketId,
-            secret,
-          });
-          throw new Error(
-            '已向对端直连提交配对请求，请让对方在「设置 → 远程与中继」批准后，复制一次性 Device Token 并使用「已有 Token 直连」接入'
-          );
+          throw new Error('Pair URL with relay must include room parameter');
         }
-      } else {
-        throw new Error('Pair URL with relay must include room parameter');
       }
     }
 
@@ -838,9 +863,9 @@ export class PeerWorkerManager {
       )
       .run(
         id,
-        input.name,
+        effectiveName,
         mode,
-        input.trustTier,
+        effectiveTier,
         relayUrl,
         input.relaySecret || '',
         directUrl,
@@ -853,9 +878,9 @@ export class PeerWorkerManager {
 
     const node = this.createNodeFromRecord({
       id,
-      name: input.name,
+      name: effectiveName,
       mode,
-      trustTier: input.trustTier,
+      trustTier: effectiveTier,
       relayUrl,
       relaySecret: input.relaySecret,
       directUrl,

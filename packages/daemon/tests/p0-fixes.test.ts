@@ -437,4 +437,83 @@ console.log(JSON.stringify({ type: 'result', result: 'OK_CLAUDE_MCP' }));
     expect(getAllowedRemoteMcpTools('self_24x7').has('worktree_merge')).toBe(true);
     expect(getAllowedRemoteMcpTools('self_24x7').has('goal_upsert')).toBe(true);
   });
+
+  it('supports 1-click instant-share generating coveworker://direct and instant connectPeer without relay', async () => {
+    const repoA = makeTempDir('cove-instant-a-');
+    const repoB = makeTempDir('cove-instant-b-');
+    initGitRepo(repoA);
+    initGitRepo(repoB);
+    const dataA = makeTempDir('cove-instant-dataA-');
+    const dataB = makeTempDir('cove-instant-dataB-');
+
+    const daemonA: DaemonRuntime = createDaemonRuntime({
+      paths: makePaths(dataA),
+      defaultRepoPath: repoA,
+      skipInitialHealthCheck: true,
+      disableAutoResume: true,
+      disableAutoUpdateCheck: true,
+    });
+    const daemonB: DaemonRuntime = createDaemonRuntime({
+      paths: makePaths(dataB),
+      defaultRepoPath: repoB,
+      skipInitialHealthCheck: true,
+      disableAutoResume: true,
+      disableAutoUpdateCheck: true,
+    });
+
+    await new Promise<void>((r) => daemonA.server.listen(0, '127.0.0.1', () => r()));
+    await new Promise<void>((r) => daemonB.server.listen(0, '127.0.0.1', () => r()));
+    const portA = (daemonA.server.address() as { port: number }).port;
+    const portB = (daemonB.server.address() as { port: number }).port;
+    const baseA = `http://127.0.0.1:${portA}`;
+    const baseB = `http://127.0.0.1:${portB}`;
+
+    try {
+      // Configure directUrl to loopback portB so test works deterministically without firewall
+      await fetch(`${baseB}/api/relay/config`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ directUrl: baseB }),
+      });
+
+      // 1 click on Host B: instant-share turns on sharing + returns coveworker://direct?...
+      const shareRes = await fetch(`${baseB}/api/relay/instant-share`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ trustTier: 'self_24x7' }),
+      });
+      expect(shareRes.status).toBe(201);
+      const shareJson = (await shareRes.json()) as {
+        mode: 'direct' | 'relay';
+        shareUrl: string;
+        policy: { enabled: boolean; trustTier: string };
+      };
+      expect(shareJson.mode).toBe('direct');
+      expect(shareJson.shareUrl.startsWith('coveworker://direct?')).toBe(true);
+      expect(shareJson.policy.enabled).toBe(true);
+      expect(shareJson.policy.trustTier).toBe('self_24x7');
+
+      // 1 paste on Caller A: connectPeer parses coveworker://direct?... and connects immediately!
+      const connRes = await fetch(`${baseA}/api/relay/peer-workers/connect`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: '好友的 Mac',
+          pairUrl: shareJson.shareUrl,
+        }),
+      });
+      expect(connRes.status).toBe(201);
+      const connJson = (await connRes.json()) as {
+        mode: string;
+        status: string;
+        trustTier: string;
+      };
+      expect(connJson.mode).toBe('direct');
+      expect(connJson.status).toBe('online');
+      expect(connJson.trustTier).toBe('self_24x7');
+    } finally {
+      await daemonA.close();
+      await daemonB.close();
+    }
+  });
 });

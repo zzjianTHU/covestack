@@ -607,6 +607,7 @@ export function createDaemonRuntime(options: {
     relayBridge,
     remoteExecutor,
     peerWorkerManager,
+    getServerAddress: () => server.address(),
   });
 
   // Projects
