@@ -44,7 +44,11 @@ export class PairingManager {
     private readonly hostIdentity: NodeIdentity,
     private readonly broadcast?: (event: ServerWsEvent) => void,
     private readonly onDeviceRevoked?: (deviceId: string | '*') => void,
-    private readonly getRelayEndpoints?: () => { relayUrl: string; directUrl: string }
+    private readonly getRelayEndpoints?: () => {
+      relayUrl: string;
+      directUrl: string;
+      relaySecret?: string;
+    }
   ) {}
 
   createTicket(input: {
@@ -93,6 +97,7 @@ export class PairingManager {
       hostPubkey: this.hostIdentity.pubkey,
     });
     if (endpoints.relayUrl) params.set('relay', endpoints.relayUrl);
+    if (endpoints.relaySecret) params.set('rs', endpoints.relaySecret);
     if (endpoints.directUrl) params.set('direct', endpoints.directUrl);
     if (input.projectId) params.set('projectId', input.projectId);
 

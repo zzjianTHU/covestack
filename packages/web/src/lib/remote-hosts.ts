@@ -18,6 +18,7 @@ export interface ParsedPairLink {
   ticketId: string;
   secret: string;
   relayUrl?: string;
+  relaySecret?: string;
   directUrl?: string;
   hostPubkey?: string;
   projectId?: string;
@@ -116,6 +117,7 @@ export function parsePairUrl(rawInput: string): ParsedPairLink | null {
       ticketId,
       secret,
       relayUrl: url.searchParams.get('relay') || undefined,
+      relaySecret: url.searchParams.get('rs') || undefined,
       directUrl: url.searchParams.get('direct') || undefined,
       hostPubkey: url.searchParams.get('hostPubkey') || undefined,
       projectId: url.searchParams.get('projectId') || undefined,

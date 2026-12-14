@@ -236,11 +236,12 @@ export const PairConnectModal: React.FC = () => {
         throw new Error('缺少 Relay URL');
       }
 
+      const effectiveRelaySecret = relaySecretOverride.trim() || parsed.relaySecret || undefined;
       setStageText('已接入中继，等待宿主机批准...');
       const resolved = await submitRelayPairingClaim({
         relayUrl: parsed.relayUrl,
         roomId: parsed.roomId,
-        relaySecret: relaySecretOverride.trim() || undefined,
+        relaySecret: effectiveRelaySecret,
         ticketId: parsed.ticketId,
         secret: parsed.secret,
         peerPubkey: id.pubkey,
@@ -262,7 +263,7 @@ export const PairConnectModal: React.FC = () => {
         name: hostAlias.trim() || '远程节点',
         mode: 'relay',
         relayUrl: parsed.relayUrl,
-        relaySecret: relaySecretOverride.trim() || undefined,
+        relaySecret: effectiveRelaySecret,
         directUrl: parsed.directUrl,
         roomId: parsed.roomId,
         hostPubkey: parsed.hostPubkey,

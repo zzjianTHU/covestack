@@ -381,8 +381,8 @@ export function createDaemonRuntime(options: {
       disconnectLocalDevice(deviceId);
     },
     () => {
-      const { config } = loadRelayConfigFromDb(db);
-      return { relayUrl: config.relayUrl, directUrl: config.directUrl };
+      const { config, relaySecret } = loadRelayConfigFromDb(db);
+      return { relayUrl: config.relayUrl, directUrl: config.directUrl, relaySecret };
     }
   );
   relayBridge = new RelayBridgeClient(

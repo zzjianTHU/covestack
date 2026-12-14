@@ -30,6 +30,7 @@ import {
   type HostToPeerFrame,
   type PeerToHostFrame,
 } from '../relay/remote-protocol.js';
+import { loadRelayConfigFromDb } from '../relay/bridge-client.js';
 import { normalizeWsBaseUrl } from '../relay/transport.js';
 import type { WorkerRegistry } from './registry.js';
 import type {
@@ -774,6 +775,7 @@ export class PeerWorkerManager {
   }): Promise<PeerWorkerConnection> {
     let mode = input.mode;
     let relayUrl = input.relayUrl?.trim() || '';
+    let effectiveRelaySecret = input.relaySecret?.trim() || '';
     let directUrl = input.directUrl?.trim() || '';
     let roomId = input.roomId?.trim() || '';
     let deviceToken = input.deviceToken?.trim() || '';
@@ -809,8 +811,18 @@ export class PeerWorkerManager {
         const secret = url.searchParams.get('secret') || '';
         roomId = url.searchParams.get('room') || roomId;
         relayUrl = url.searchParams.get('relay') || relayUrl;
+        effectiveRelaySecret = url.searchParams.get('rs')?.trim() || effectiveRelaySecret;
         directUrl = url.searchParams.get('direct') || directUrl;
         peerPubkey = url.searchParams.get('hostPubkey');
+        if (!effectiveRelaySecret && relayUrl) {
+          const localRelay = loadRelayConfigFromDb(this.db);
+          if (
+            localRelay.relaySecret &&
+            normalizeWsBaseUrl(localRelay.config.relayUrl) === normalizeWsBaseUrl(relayUrl)
+          ) {
+            effectiveRelaySecret = localRelay.relaySecret;
+          }
+        }
         if (!ticketId || !secret || (!relayUrl && !directUrl)) {
           throw new Error('Pair URL must contain ticket, secret, and either relay(+room) or direct address');
         }
@@ -818,7 +830,7 @@ export class PeerWorkerManager {
           mode = 'relay';
           deviceToken = await this.performRelayPairingClaim({
             relayUrl,
-            relaySecret: input.relaySecret,
+            relaySecret: effectiveRelaySecret || undefined,
             roomId,
             ticketId,
             secret,
@@ -827,7 +839,7 @@ export class PeerWorkerManager {
           if (relayUrl && roomId && !deviceToken) {
             deviceToken = await this.performRelayPairingClaim({
               relayUrl,
-              relaySecret: input.relaySecret,
+              relaySecret: effectiveRelaySecret || undefined,
               roomId,
               ticketId,
               secret,
@@ -849,6 +861,16 @@ export class PeerWorkerManager {
       }
     }
 
+    if (!effectiveRelaySecret && relayUrl) {
+      const localRelay = loadRelayConfigFromDb(this.db);
+      if (
+        localRelay.relaySecret &&
+        normalizeWsBaseUrl(localRelay.config.relayUrl) === normalizeWsBaseUrl(relayUrl)
+      ) {
+        effectiveRelaySecret = localRelay.relaySecret;
+      }
+    }
+
     if (!deviceToken) {
       throw new Error('deviceToken or pairUrl is required');
     }
@@ -867,7 +889,7 @@ export class PeerWorkerManager {
         mode,
         effectiveTier,
         relayUrl,
-        input.relaySecret || '',
+        effectiveRelaySecret,
         directUrl,
         roomId,
         peerPubkey,
@@ -882,7 +904,7 @@ export class PeerWorkerManager {
       mode,
       trustTier: effectiveTier,
       relayUrl,
-      relaySecret: input.relaySecret,
+      relaySecret: effectiveRelaySecret || undefined,
       directUrl,
       roomId,
       peerPubkey,
