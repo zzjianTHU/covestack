@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { RemoteTrustTier } from '@coveworker/shared';
-import { ChevronDown, ChevronRight, Cpu, KeyRound, Link2, Loader2, Server, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Cpu, Loader2, Server, X } from 'lucide-react';
 import { api } from '../lib/api';
 import {
   buildBrowserPairingPayload,
@@ -24,22 +24,23 @@ export const PairConnectModal: React.FC = () => {
   } = useCoveStore();
 
   const [intent, setIntent] = useState<'cli' | 'host'>(pairModalIntent);
-  const [hostTab, setHostTab] = useState<'link' | 'manual'>('link');
 
   // CLI peer connect state
   const [trustTier, setTrustTier] = useState<RemoteTrustTier>('friend');
   const [cliAlias, setCliAlias] = useState('好友的 Mac');
   const [cliAliasTouched, setCliAliasTouched] = useState(false);
   const [cliPairUrl, setCliPairUrl] = useState('');
-  const [cliAdvancedOpen, setCliAdvancedOpen] = useState(false);
+  const [cliMoreOpen, setCliMoreOpen] = useState(false);
   const [cliManualMode, setCliManualMode] = useState(false);
   const [cliTransport, setCliTransport] = useState<'direct' | 'relay'>('direct');
   const [cliEndpoint, setCliEndpoint] = useState('');
   const [cliRoomId, setCliRoomId] = useState('');
   const [cliToken, setCliToken] = useState('');
 
-  // Remote workbench connect state
+  // Remote host control state
   const [pairUrl, setPairUrl] = useState('');
+  const [hostMoreOpen, setHostMoreOpen] = useState(false);
+  const [hostManualMode, setHostManualMode] = useState(false);
   const [hostAlias, setHostAlias] = useState('我的 24×7 服务器');
   const [deviceNickname, setDeviceNickname] = useState(() =>
     typeof navigator !== 'undefined' && /iPhone|Android|Mobile/i.test(navigator.userAgent)
@@ -66,7 +67,7 @@ export const PairConnectModal: React.FC = () => {
       const sp = new URLSearchParams(window.location.search);
       if (sp.get('ticket') && sp.get('secret') && sp.get('room')) {
         setIntent('host');
-        setHostTab('link');
+        setHostManualMode(false);
         setPairUrl(window.location.href);
       }
     }
@@ -93,7 +94,7 @@ export const PairConnectModal: React.FC = () => {
     setErrorMsg(null);
 
     if (!cliManualMode && !cliPairUrl.trim()) {
-      setErrorMsg('请粘贴对方发来的配对链接');
+      setErrorMsg('请粘贴对方发来的分享口令或配对链接');
       return;
     }
     if (cliManualMode) {
@@ -108,7 +109,7 @@ export const PairConnectModal: React.FC = () => {
     }
 
     setConnecting(true);
-    setStageText(cliManualMode ? '正在建立算力通道...' : '正在交换配对凭证并拉取远端 CLI...');
+    setStageText(cliManualMode ? '正在建立算力通道...' : '正在连接并同步对方 CLI...');
     try {
       const conn = await api.connectPeerWorker(
         cliManualMode
@@ -146,9 +147,38 @@ export const PairConnectModal: React.FC = () => {
     }
   };
 
-  const handleHostLinkSubmit = async (e: React.FormEvent) => {
+  const handleHostSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+
+    if (hostManualMode) {
+      if (!manualEndpoint.trim() || !manualToken.trim()) {
+        setErrorMsg('请填写服务器地址与 Device Token');
+        return;
+      }
+      if (manualMode === 'relay' && !manualRoomId.trim()) {
+        setErrorMsg('中继模式需要填写 Room ID');
+        return;
+      }
+      await addRemoteHost({
+        id: `host_${Date.now()}`,
+        name: hostAlias.trim() || '远程节点',
+        mode: manualMode,
+        ...(manualMode === 'direct'
+          ? { directUrl: manualEndpoint.trim() }
+          : {
+              relayUrl: manualEndpoint.trim(),
+              roomId: manualRoomId.trim(),
+              relaySecret: relaySecretOverride.trim() || undefined,
+            }),
+        deviceToken: manualToken.trim(),
+        addedAt: Date.now(),
+      });
+      setPairModalOpen(false);
+      showToast('已保存远程节点并连接');
+      return;
+    }
+
     const parsed = parsePairUrl(pairUrl);
     if (!parsed) {
       setErrorMsg('无法识别该配对链接，请确认包含 room / ticket / secret 参数');
@@ -161,7 +191,7 @@ export const PairConnectModal: React.FC = () => {
 
     setConnecting(true);
     try {
-      setStageText('正在生成设备 Ed25519 签名...');
+      setStageText('正在生成设备签名...');
       const id = await getOrCreateBrowserIdentity();
       const timestamp = Date.now();
       const cleanGh = githubUsername.trim().replace(/^@/, '') || undefined;
@@ -176,7 +206,7 @@ export const PairConnectModal: React.FC = () => {
       const signature = await id.sign(sigPayload);
 
       if (parsed.directUrl && !parsed.relayUrl) {
-        setStageText('正在提交配对请求，请在宿主机批准...');
+        setStageText('已提交直连配对，请在宿主机点击批准...');
         const base = normalizeHttpBase(parsed.directUrl);
         const res = await fetch(`${base}/api/relay/pair/claim`, {
           method: 'POST',
@@ -195,7 +225,7 @@ export const PairConnectModal: React.FC = () => {
           const errJson = (await res.json().catch(() => ({}))) as { error?: string };
           throw new Error(errJson.error || `HTTP ${res.status}`);
         }
-        setStageText('已提交，请在宿主机「已信任设备」获取 Token 后直连');
+        setStageText('已提交，请在宿主机批准后复制 Token 填入「更多选项 → 已有 Token」');
         setConnecting(false);
         return;
       }
@@ -239,42 +269,13 @@ export const PairConnectModal: React.FC = () => {
       });
       setPairModalOpen(false);
       setPairUrl('');
-      showToast('配对成功，已切换至远程工作台');
+      showToast('配对成功，已切换至远程主机');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '配对连接失败');
     } finally {
       setConnecting(false);
       setStageText(null);
     }
-  };
-
-  const handleHostManualSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    if (!manualEndpoint.trim() || !manualToken.trim()) {
-      setErrorMsg('请填写服务器地址与 Device Token');
-      return;
-    }
-    if (manualMode === 'relay' && !manualRoomId.trim()) {
-      setErrorMsg('中继模式需要填写 Room ID');
-      return;
-    }
-    await addRemoteHost({
-      id: `host_${Date.now()}`,
-      name: hostAlias.trim() || '远程节点',
-      mode: manualMode,
-      ...(manualMode === 'direct'
-        ? { directUrl: manualEndpoint.trim() }
-        : {
-            relayUrl: manualEndpoint.trim(),
-            roomId: manualRoomId.trim(),
-            relaySecret: relaySecretOverride.trim() || undefined,
-          }),
-      deviceToken: manualToken.trim(),
-      addedAt: Date.now(),
-    });
-    setPairModalOpen(false);
-    showToast('已保存远程节点并连接');
   };
 
   return createPortal(
@@ -290,7 +291,7 @@ export const PairConnectModal: React.FC = () => {
         aria-label="联机与远程接入"
         className="cw-popover cw-modal-pop w-full max-w-md rounded-2xl p-5 text-xs shadow-2xl"
       >
-        <div className="mb-3.5 flex items-center justify-between">
+        <div className="mb-4 flex items-center justify-between">
           <div className="inline-flex rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)] p-0.5 text-[11px]">
             <button
               type="button"
@@ -362,49 +363,43 @@ export const PairConnectModal: React.FC = () => {
             </div>
 
             {!cliManualMode && (
-              <div>
-                <label className="mb-1 block text-[var(--cw-text-muted)]">分享口令 / 配对链接</label>
-                <textarea
-                  rows={2}
-                  value={cliPairUrl}
-                  onChange={(e) => setCliPairUrl(e.target.value)}
-                  placeholder="粘贴对方一键生成的 coveworker://direct?... 或 coveworker://pair?..."
-                  className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
-                />
-              </div>
-            )}
-
-            <div>
-              <label className="mb-1 block text-[var(--cw-text-muted)]">节点名称</label>
-              <input
-                value={cliAlias}
-                onChange={(e) => {
-                  setCliAliasTouched(true);
-                  setCliAlias(e.target.value);
-                }}
-                placeholder={trustTier === 'self_24x7' ? '我的 24×7 服务器' : '好友的 Mac'}
-                className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-1.5 outline-none focus:border-[var(--cw-accent)]"
+              <textarea
+                rows={2}
+                value={cliPairUrl}
+                onChange={(e) => setCliPairUrl(e.target.value)}
+                placeholder="粘贴对方一键生成的 coveworker://direct?... 或 coveworker://pair?..."
+                className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
               />
-            </div>
+            )}
 
             <div>
               <button
                 type="button"
-                onClick={() => setCliAdvancedOpen((v) => !v)}
+                onClick={() => setCliMoreOpen((v) => !v)}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--cw-text-muted)] transition hover:text-[var(--cw-text)]"
               >
-                {cliAdvancedOpen ? (
+                {cliMoreOpen ? (
                   <ChevronDown className="h-3 w-3" />
                 ) : (
                   <ChevronRight className="h-3 w-3" />
                 )}
-                <span>已有 Token / 直连 / 中继密钥</span>
+                <span>更多选项</span>
               </button>
 
-              {cliAdvancedOpen && (
+              {cliMoreOpen && (
                 <div className="mt-2 space-y-2.5 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)]/50 p-3">
+                  <input
+                    value={cliAlias}
+                    onChange={(e) => {
+                      setCliAliasTouched(true);
+                      setCliAlias(e.target.value);
+                    }}
+                    placeholder={trustTier === 'self_24x7' ? '节点备注（如：家里 Windows）' : '节点备注（如：好友的 Mac）'}
+                    className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-2.5 py-1.5 outline-none focus:border-[var(--cw-accent)]"
+                  />
+
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] text-[var(--cw-text-muted)]">改用已有 Token 直连 / 中继</span>
+                    <span className="text-[11px] text-[var(--cw-text-muted)]">改用已有 Token 手动接入</span>
                     <button
                       type="button"
                       role="switch"
@@ -436,7 +431,7 @@ export const PairConnectModal: React.FC = () => {
                               : 'text-[var(--cw-text-muted)]'
                           }`}
                         >
-                          直连 (/ws/peer)
+                          局域网 / Tailscale 直连
                         </button>
                         <button
                           type="button"
@@ -456,7 +451,7 @@ export const PairConnectModal: React.FC = () => {
                         onChange={(e) => setCliEndpoint(e.target.value)}
                         placeholder={
                           cliTransport === 'direct'
-                            ? 'https://100.x.x.x:4310 或 ws://...'
+                            ? 'http://192.168.x.x:4321 或 http://100.x.x.x:4321'
                             : 'wss://relay.your-domain.com'
                         }
                         className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
@@ -527,214 +522,182 @@ export const PairConnectModal: React.FC = () => {
             </div>
           </form>
         ) : (
-          <>
-            <div className="mb-3 inline-flex rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)] p-0.5 text-[11px]">
+          <form onSubmit={handleHostSubmit} className="space-y-3">
+            {!hostManualMode && (
+              <textarea
+                required
+                rows={2}
+                value={pairUrl}
+                onChange={(e) => setPairUrl(e.target.value)}
+                placeholder="粘贴对方发来的配对链接 coveworker://pair?..."
+                className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
+              />
+            )}
+
+            <div>
               <button
                 type="button"
-                onClick={() => setHostTab('link')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
-                  hostTab === 'link'
-                    ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)] shadow-xs'
-                    : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
-                }`}
+                onClick={() => setHostMoreOpen((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] text-[var(--cw-text-muted)] transition hover:text-[var(--cw-text)]"
               >
-                <Link2 className="h-3 w-3" />
-                <span>配对链接</span>
+                {hostMoreOpen ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+                <span>更多选项</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setHostTab('manual')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
-                  hostTab === 'manual'
-                    ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)] shadow-xs'
-                    : 'text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
-                }`}
-              >
-                <KeyRound className="h-3 w-3" />
-                <span>已有 Token</span>
-              </button>
-            </div>
 
-            {hostTab === 'link' ? (
-              <form onSubmit={handleHostLinkSubmit} className="space-y-3">
-                <div>
-                  <label className="mb-1 block text-[var(--cw-text-muted)]">配对链接</label>
-                  <textarea
-                    required
-                    rows={2}
-                    value={pairUrl}
-                    onChange={(e) => setPairUrl(e.target.value)}
-                    placeholder="粘贴 coveworker://pair?..."
-                    className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="mb-1 block text-[var(--cw-text-muted)]">节点名称</label>
+              {hostMoreOpen && (
+                <div className="mt-2 space-y-2.5 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)]/50 p-3">
+                  <div className="grid grid-cols-2 gap-2">
                     <input
                       value={hostAlias}
                       onChange={(e) => setHostAlias(e.target.value)}
-                      className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-1.5 outline-none focus:border-[var(--cw-accent)]"
+                      placeholder="对方主机备注名"
+                      className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-2.5 py-1.5 outline-none focus:border-[var(--cw-accent)]"
                     />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[var(--cw-text-muted)]">本机昵称</label>
                     <input
                       value={deviceNickname}
                       onChange={(e) => setDeviceNickname(e.target.value)}
-                      className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-1.5 outline-none focus:border-[var(--cw-accent)]"
+                      placeholder="本机昵称"
+                      className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-2.5 py-1.5 outline-none focus:border-[var(--cw-accent)]"
                     />
                   </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
-                  <input
-                    value={githubUsername}
-                    onChange={(e) => setGithubUsername(e.target.value)}
-                    placeholder="GitHub 用户名（可选）"
-                    className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-1.5 font-mono outline-none focus:border-[var(--cw-accent)]"
-                  />
-                  <input
-                    type="password"
-                    value={relaySecretOverride}
-                    onChange={(e) => setRelaySecretOverride(e.target.value)}
-                    placeholder="中继密钥（可选）"
-                    className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-1.5 font-mono outline-none focus:border-[var(--cw-accent)]"
-                  />
-                </div>
-
-                {stageText && (
-                  <div className="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-400">
-                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                    <span>{stageText}</span>
-                  </div>
-                )}
-
-                {errorMsg && (
-                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-500">
-                    {errorMsg}
-                  </div>
-                )}
-
-                <div className="flex justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={connecting}
-                    onClick={handleClose}
-                    className="rounded-xl px-3 py-1.5 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={connecting}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--cw-text)] px-4 py-1.5 font-medium text-[var(--cw-bg)] hover:opacity-90 disabled:opacity-50"
-                  >
-                    {connecting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    <span>{connecting ? '等待批准...' : '发起配对'}</span>
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <form onSubmit={handleHostManualSubmit} className="space-y-3">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="flex rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)] p-0.5 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-[var(--cw-text-muted)]">改用已有 Token 直连 / 中继</span>
                     <button
                       type="button"
-                      onClick={() => setManualMode('direct')}
-                      className={`flex-1 rounded-lg py-1 transition ${
-                        manualMode === 'direct'
-                          ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
-                          : 'text-[var(--cw-text-muted)]'
+                      role="switch"
+                      aria-checked={hostManualMode}
+                      onClick={() => setHostManualMode((v) => !v)}
+                      className={`inline-flex h-5 w-9 items-center rounded-full border transition ${
+                        hostManualMode
+                          ? 'border-emerald-500/40 bg-emerald-500'
+                          : 'border-[var(--cw-border-strong)] bg-[var(--cw-card-soft)]'
                       }`}
                     >
-                      直连
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setManualMode('relay')}
-                      className={`flex-1 rounded-lg py-1 transition ${
-                        manualMode === 'relay'
-                          ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
-                          : 'text-[var(--cw-text-muted)]'
-                      }`}
-                    >
-                      中继
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                          hostManualMode ? 'translate-x-4.5' : 'translate-x-0.5'
+                        }`}
+                      />
                     </button>
                   </div>
-                  <input
-                    value={hostAlias}
-                    onChange={(e) => setHostAlias(e.target.value)}
-                    placeholder="节点名称"
-                    className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-1.5 outline-none focus:border-[var(--cw-accent)]"
-                  />
-                </div>
 
-                <input
-                  required
-                  value={manualEndpoint}
-                  onChange={(e) => setManualEndpoint(e.target.value)}
-                  placeholder={
-                    manualMode === 'direct'
-                      ? 'https://100.x.x.x:4310'
-                      : 'wss://relay.your-domain.com'
-                  }
-                  className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono outline-none focus:border-[var(--cw-accent)]"
-                />
+                  {hostManualMode ? (
+                    <>
+                      <div className="flex rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/50 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setManualMode('direct')}
+                          className={`flex-1 rounded-md py-1 transition ${
+                            manualMode === 'direct'
+                              ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
+                              : 'text-[var(--cw-text-muted)]'
+                          }`}
+                        >
+                          局域网 / Tailscale 直连
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setManualMode('relay')}
+                          className={`flex-1 rounded-md py-1 transition ${
+                            manualMode === 'relay'
+                              ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
+                              : 'text-[var(--cw-text-muted)]'
+                          }`}
+                        >
+                          WSS 中继
+                        </button>
+                      </div>
 
-                {manualMode === 'relay' && (
-                  <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        required
+                        value={manualEndpoint}
+                        onChange={(e) => setManualEndpoint(e.target.value)}
+                        placeholder={
+                          manualMode === 'direct'
+                            ? 'http://192.168.x.x:4321 或 http://100.x.x.x:4321'
+                            : 'wss://relay.your-domain.com'
+                        }
+                        className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
+                      />
+
+                      {manualMode === 'relay' && (
+                        <input
+                          required
+                          value={manualRoomId}
+                          onChange={(e) => setManualRoomId(e.target.value)}
+                          placeholder="Room ID (rm_...)"
+                          className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
+                        />
+                      )}
+
+                      <input
+                        required
+                        type="password"
+                        value={manualToken}
+                        onChange={(e) => setManualToken(e.target.value)}
+                        placeholder="Device Token (cwdev_...)"
+                        className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
+                      />
+                    </>
+                  ) : (
                     <input
-                      required
-                      value={manualRoomId}
-                      onChange={(e) => setManualRoomId(e.target.value)}
-                      placeholder="Room ID (rm_...)"
-                      className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono outline-none focus:border-[var(--cw-accent)]"
+                      value={githubUsername}
+                      onChange={(e) => setGithubUsername(e.target.value)}
+                      placeholder="GitHub 用户名（可选，加入好友项目时自动核验权限）"
+                      className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
                     />
+                  )}
+
+                  {(!hostManualMode || manualMode === 'relay') && (
                     <input
                       type="password"
                       value={relaySecretOverride}
                       onChange={(e) => setRelaySecretOverride(e.target.value)}
-                      placeholder="Relay Secret（可选）"
-                      className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono outline-none focus:border-[var(--cw-accent)]"
+                      placeholder="中继密钥 RELAY_SECRET（可选）"
+                      className="w-full rounded-lg border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--cw-accent)]"
                     />
-                  </div>
-                )}
-
-                <input
-                  required
-                  type="password"
-                  value={manualToken}
-                  onChange={(e) => setManualToken(e.target.value)}
-                  placeholder="Device Token (cwdev_...)"
-                  className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/60 px-3 py-2 font-mono outline-none focus:border-[var(--cw-accent)]"
-                />
-
-                {errorMsg && (
-                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-500">
-                    {errorMsg}
-                  </div>
-                )}
-
-                <div className="flex justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={handleClose}
-                    className="rounded-xl px-3 py-1.5 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="submit"
-                    className="rounded-xl bg-[var(--cw-text)] px-4 py-1.5 font-medium text-[var(--cw-bg)] hover:opacity-90"
-                  >
-                    保存并连接
-                  </button>
+                  )}
                 </div>
-              </form>
+              )}
+            </div>
+
+            {stageText && (
+              <div className="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-400">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                <span>{stageText}</span>
+              </div>
             )}
-          </>
+
+            {errorMsg && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-500">
+                {errorMsg}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={connecting}
+                onClick={handleClose}
+                className="rounded-xl px-3 py-1.5 text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={connecting}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--cw-text)] px-4 py-1.5 font-medium text-[var(--cw-bg)] hover:opacity-90 disabled:opacity-50"
+              >
+                {connecting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{hostManualMode ? '保存并连接' : connecting ? '等待批准...' : '发起配对'}</span>
+              </button>
+            </div>
+          </form>
         )}
       </div>
     </div>,
