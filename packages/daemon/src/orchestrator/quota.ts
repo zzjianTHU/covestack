@@ -5,6 +5,7 @@ import type {
   Role,
   ServerWsEvent,
 } from '@coveworker/shared';
+import { sanitizeEnginesForClient } from '../adapters/api-to-cli.js';
 import { getEngineById, listEngines } from '../adapters/registry.js';
 import type { DbHandle } from '../db/database.js';
 
@@ -70,7 +71,10 @@ export class QuotaTracker {
       )
       .run(`触发限流冷却中：${message.slice(0, 120)}`, until, Date.now(), engineId);
 
-    this.broadcast?.({ type: 'engine:health', payload: { engines: listEngines(this.db) } });
+    this.broadcast?.({
+      type: 'engine:health',
+      payload: { engines: sanitizeEnginesForClient(listEngines(this.db)) },
+    });
     this.broadcast?.({ type: 'quota:updated', payload: { quotas: this.getQuotaSummaries() } });
   }
 

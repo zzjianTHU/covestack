@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -7,9 +8,15 @@ import {
   Eye,
   GitCompare,
   RotateCcw,
+  Send,
   X,
 } from 'lucide-react';
-import type { Decision } from '@coveworker/shared';
+import {
+  formatDecisionTargetLabel,
+  resolveDecisionTargetSession,
+  type Decision,
+  type Session,
+} from '@coveworker/shared';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
 
@@ -43,6 +50,51 @@ const STATUS_LABELS: Record<Exclude<Decision['status'], 'pending'>, { label: str
   dismissed: { label: '已忽略', color: 'border border-[var(--cw-border)] bg-[var(--cw-card-soft)] text-[var(--cw-text-faint)]' },
 };
 
+type ResolveStatus = 'approved' | 'rejected' | 'revised' | 'dismissed';
+
+interface DecisionDraft {
+  status?: ResolveStatus;
+  optionId: string;
+  note: string;
+  customNoteOnly?: boolean;
+}
+
+const EMPTY_DRAFT: DecisionDraft = { optionId: '', note: '' };
+
+function isDraftStaged(draft?: DecisionDraft): boolean {
+  if (!draft) return false;
+  return Boolean(draft.status || draft.optionId || draft.note.trim());
+}
+
+function resolveEffectiveDraft(
+  decision: Decision,
+  draft: DecisionDraft
+): {
+  status: ResolveStatus;
+  resolvedOptionId?: string;
+  resolutionNote?: string;
+  customNoteOnly?: boolean;
+} {
+  const userNote = draft.note.trim();
+  const status: ResolveStatus =
+    draft.status ||
+    (draft.optionId ? 'approved' : userNote ? 'revised' : 'approved');
+  const customNoteOnly =
+    draft.customNoteOnly ?? (!draft.status && !draft.optionId && Boolean(userNote));
+  const resolvedOptionId =
+    status === 'dismissed' || status === 'rejected' || customNoteOnly
+      ? undefined
+      : status === 'approved'
+        ? draft.optionId || decision.recommendation || decision.options[0]?.id
+        : draft.optionId || undefined;
+  return {
+    status,
+    resolvedOptionId,
+    resolutionNote: userNote || undefined,
+    customNoteOnly,
+  };
+}
+
 export const DecisionPopover: React.FC = () => {
   const {
     activeDecisionModal,
@@ -54,8 +106,7 @@ export const DecisionPopover: React.FC = () => {
     refreshBoard,
     showToast,
   } = useCoveStore();
-  const [selectedOptionId, setSelectedOptionId] = useState<string>('');
-  const [note, setNote] = useState('');
+  const [draftsById, setDraftsById] = useState<Record<string, DecisionDraft>>({});
   const [submitting, setSubmitting] = useState(false);
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [inspectMode, setInspectMode] = useState<'diff' | 'preview' | null>(null);
@@ -63,11 +114,23 @@ export const DecisionPopover: React.FC = () => {
   const currentId = activeDecisionModal?.id;
 
   useEffect(() => {
-    setSelectedOptionId('');
-    setNote('');
     setSummaryExpanded(false);
     setInspectMode(null);
   }, [currentId]);
+
+  // Prune drafts for decisions that are no longer pending
+  useEffect(() => {
+    const pendingIds = new Set(decisions.filter((x) => x.status === 'pending').map((x) => x.id));
+    setDraftsById((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((k) => pendingIds.has(k))) return prev;
+      const next: Record<string, DecisionDraft> = {};
+      for (const k of keys) {
+        if (pendingIds.has(k)) next[k] = prev[k];
+      }
+      return next;
+    });
+  }, [decisions]);
 
   if (!activeDecisionModal) return null;
   const d = decisions.find((x) => x.id === activeDecisionModal.id) || activeDecisionModal;
@@ -76,71 +139,187 @@ export const DecisionPopover: React.FC = () => {
   const resolvedBadge = d.status !== 'pending' ? STATUS_LABELS[d.status] : null;
   const pendingList = decisions.filter((x) => x.status === 'pending');
   const pendingIdx = pendingList.findIndex((x) => x.id === d.id);
+  const isMultiPending = isPending && pendingList.length > 1;
+  const previewTargetSess = isPending
+    ? resolveDecisionTargetSession(d, sessions, { activeSessionId })
+    : undefined;
+  const showCrossSessionTarget = Boolean(
+    previewTargetSess && previewTargetSess.id !== activeSessionId
+  );
+
+  const currentDraft = draftsById[d.id] || EMPTY_DRAFT;
+  const selectedOptionId = currentDraft.optionId;
+  const note = currentDraft.note;
   const trimmedNote = note.trim();
   const isCustomNoteOnly = isPending && !selectedOptionId && Boolean(trimmedNote);
   const displayedOptionId = isPending ? selectedOptionId : d.resolvedOptionId || '';
 
-  const handleResolve = async (
-    status: 'approved' | 'rejected' | 'revised' | 'dismissed',
-    options?: { customNoteOnly?: boolean }
+  const stagedEntries = pendingList
+    .map((item) => ({ item, draft: draftsById[item.id] }))
+    .filter((entry): entry is { item: Decision; draft: DecisionDraft } =>
+      isDraftStaged(entry.draft)
+    );
+  const stagedCount = stagedEntries.length;
+  const allPendingStaged = isMultiPending && stagedCount === pendingList.length;
+
+  const updateCurrentDraft = (updater: (prev: DecisionDraft) => DecisionDraft) => {
+    setDraftsById((prev) => ({
+      ...prev,
+      [d.id]: updater(prev[d.id] || EMPTY_DRAFT),
+    }));
+  };
+
+  const findNextUndecided = (
+    draftMap: Record<string, DecisionDraft>,
+    afterIndex: number
+  ): Decision | null => {
+    for (let offset = 1; offset <= pendingList.length; offset += 1) {
+      const candidate = pendingList[(afterIndex + offset) % pendingList.length];
+      if (!isDraftStaged(draftMap[candidate.id])) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+
+  const submitBatch = async (
+    entries: Array<{ decision: Decision; draft: DecisionDraft }>,
+    closeAfter = true
   ) => {
+    if (entries.length === 0) return;
     setSubmitting(true);
     try {
-      const effectiveOptionId =
-        status === 'dismissed' || status === 'rejected' || options?.customNoteOnly
-          ? undefined
-          : status === 'approved'
-            ? selectedOptionId || d.recommendation || d.options[0]?.id
-            : selectedOptionId || undefined;
-      const userNote = note.trim();
-      await api.resolveDecision(d.id, {
-        status,
-        resolvedOptionId: effectiveOptionId,
-        resolutionNote: userNote || undefined,
-      });
-      await refreshBoard();
-      const chosenObj = effectiveOptionId
-        ? d.options.find((o) => o.id === effectiveOptionId)
-        : undefined;
-      setActiveDecisionModal(null);
-      setNote('');
-      setSelectedOptionId('');
-      showToast(
-        status === 'dismissed'
-          ? '已忽略并关闭该决策卡'
-          : status === 'approved'
-            ? '已拍板放行，PMO 正在按你的决定执行'
-            : options?.customNoteOnly
-              ? '已按你的意见回复 PMO'
-              : status === 'revised'
-                ? '已退回修改，PMO 已同步调整方向'
-                : '已驳回该提案'
-      );
+      const resolvedItems = entries.map(({ decision, draft }) => ({
+        decision,
+        resolved: resolveEffectiveDraft(decision, draft),
+      }));
 
-      // Dismiss silently closes the card without waking the AI or spending tokens
-      if (status === 'dismissed') {
+      await Promise.all(
+        resolvedItems.map(({ decision, resolved }) =>
+          api.resolveDecision(decision.id, {
+            status: resolved.status,
+            resolvedOptionId: resolved.resolvedOptionId,
+            resolutionNote: resolved.resolutionNote,
+          })
+        )
+      );
+      await refreshBoard();
+
+      const resolvedIds = new Set(resolvedItems.map((x) => x.decision.id));
+      setDraftsById((prev) => {
+        const next: Record<string, DecisionDraft> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (!resolvedIds.has(k)) next[k] = v;
+        }
+        return next;
+      });
+
+      const remainingPending = pendingList.filter((item) => !resolvedIds.has(item.id));
+      if (closeAfter || remainingPending.length === 0) {
+        setActiveDecisionModal(null);
+      } else {
+        setActiveDecisionModal(remainingPending[0]);
+      }
+
+      const nonDismissed = resolvedItems.filter((x) => x.resolved.status !== 'dismissed');
+      if (nonDismissed.length === 0) {
+        showToast(
+          resolvedItems.length > 1
+            ? `已忽略并关闭 ${resolvedItems.length} 项决策卡`
+            : '已忽略并关闭该决策卡'
+        );
         return;
       }
 
-      // Automatically hand the decision result back to the active PMO session
-      const targetSess =
-        sessions.find((s) => s.id === activeSessionId && s.pmoRole !== 'archived_readonly') ||
-        sessions.find((s) => s.pmoRole === 'primary');
-      if (targetSess) {
-        const statusText = options?.customNoteOnly
+      const latestState = useCoveStore.getState();
+      const latestSessions = latestState.sessions;
+      const latestActiveSessionId = latestState.activeSessionId;
+
+      const groupsByTarget = new Map<
+        string,
+        {
+          target: Session;
+          items: Array<{
+            decision: Decision;
+            resolved: ReturnType<typeof resolveEffectiveDraft>;
+          }>;
+        }
+      >();
+      for (const entry of nonDismissed) {
+        const target = resolveDecisionTargetSession(entry.decision, latestSessions, {
+          activeSessionId: latestActiveSessionId,
+          resolvedStatus: entry.resolved.status,
+        });
+        if (!target) continue;
+        const existing = groupsByTarget.get(target.id);
+        if (existing) {
+          existing.items.push(entry);
+        } else {
+          groupsByTarget.set(target.id, { target, items: [entry] });
+        }
+      }
+
+      const targetGroups = Array.from(groupsByTarget.values());
+      const targetName =
+        targetGroups.length === 1
+          ? targetGroups[0].target.pmoRole === 'primary'
+            ? 'PMO'
+            : formatDecisionTargetLabel(targetGroups[0].target)
+          : targetGroups.length > 1
+            ? '各对应会话'
+            : 'PMO';
+
+      showToast(
+        nonDismissed.length > 1
+          ? `已统一拍板 ${nonDismissed.length} 项决策，已发送给 ${targetName}`
+          : nonDismissed[0].resolved.status === 'approved'
+            ? `已拍板放行，${targetName} 正在按你的决定执行`
+            : nonDismissed[0].resolved.customNoteOnly
+              ? `已按你的意见回复 ${targetName}`
+              : nonDismissed[0].resolved.status === 'revised'
+                ? `已退回修改，${targetName} 已同步调整方向`
+                : '已驳回该提案'
+      );
+
+      if (targetGroups.length === 0) return;
+
+      const statusLabelOf = (r: ReturnType<typeof resolveEffectiveDraft>) =>
+        r.customNoteOnly
           ? '自定义意见'
-          : status === 'approved'
+          : r.status === 'approved'
             ? '批准执行'
-            : status === 'revised'
+            : r.status === 'revised'
               ? '退回调整'
               : '驳回方案';
-        const lines = [
-          `【决策卡已拍板：${statusText}】${d.title}`,
-          `decisionId: ${d.id}`,
-          chosenObj ? `选定方案：${chosenObj.label}` : '',
-          userNote ? `补充意见：${userNote}` : '',
-        ].filter(Boolean);
-        void sendChat(targetSess.id, { content: lines.join('\n') });
+
+      for (const { target, items } of targetGroups) {
+        if (items.length === 1) {
+          const { decision, resolved } = items[0];
+          const chosenObj = resolved.resolvedOptionId
+            ? decision.options.find((o) => o.id === resolved.resolvedOptionId)
+            : undefined;
+          const lines = [
+            `【决策卡已拍板：${statusLabelOf(resolved)}】${decision.title}`,
+            `decisionId: ${decision.id}`,
+            chosenObj ? `选定方案：${chosenObj.label}` : '',
+            resolved.resolutionNote ? `补充意见：${resolved.resolutionNote}` : '',
+          ].filter(Boolean);
+          void sendChat(target.id, { content: lines.join('\n') });
+        } else {
+          const blocks = items.map(({ decision, resolved }, idx) => {
+            const chosenObj = resolved.resolvedOptionId
+              ? decision.options.find((o) => o.id === resolved.resolvedOptionId)
+              : undefined;
+            const lines = [
+              `${idx + 1}. [${statusLabelOf(resolved)}] ${decision.title} (decisionId: ${decision.id})`,
+              chosenObj ? `   选定方案：${chosenObj.label}` : '',
+              resolved.resolutionNote ? `   补充意见：${resolved.resolutionNote}` : '',
+            ].filter(Boolean);
+            return lines.join('\n');
+          });
+          const content = `【批量决策已拍板（共 ${items.length} 项）】\n${blocks.join('\n')}`;
+          void sendChat(target.id, { content });
+        }
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '操作失败');
@@ -149,9 +328,66 @@ export const DecisionPopover: React.FC = () => {
     }
   };
 
+  // Single-item immediate resolve OR stage-and-advance in multi-decision mode
+  const handleAction = async (
+    status: ResolveStatus,
+    options?: { customNoteOnly?: boolean }
+  ) => {
+    const nextDraft: DecisionDraft = {
+      ...currentDraft,
+      status,
+      optionId:
+        status === 'dismissed' || status === 'rejected' || options?.customNoteOnly
+          ? ''
+          : status === 'approved'
+            ? currentDraft.optionId || d.recommendation || d.options[0]?.id || ''
+            : currentDraft.optionId,
+      customNoteOnly: options?.customNoteOnly,
+    };
+
+    if (!isMultiPending) {
+      await submitBatch([{ decision: d, draft: nextDraft }], true);
+      return;
+    }
+
+    const updatedMap: Record<string, DecisionDraft> = {
+      ...draftsById,
+      [d.id]: nextDraft,
+    };
+    setDraftsById(updatedMap);
+
+    const nextUndecided = findNextUndecided(updatedMap, pendingIdx);
+    if (nextUndecided) {
+      setActiveDecisionModal(nextUndecided);
+      return;
+    }
+
+    // All pending items now have a decision! Ready for unified submit (or user can review & click submit).
+    showToast(`全部 ${pendingList.length} 项已选好，点击「统一发出」一次性提交`);
+  };
+
+  const handleBatchSubmitAll = async () => {
+    // Include currently viewed item too if it wasn't explicitly staged yet and nothing else was staged
+    const mapToSubmit: Record<string, DecisionDraft> = { ...draftsById };
+    if (!isDraftStaged(mapToSubmit[d.id]) && stagedCount === 0) {
+      mapToSubmit[d.id] = {
+        ...currentDraft,
+        status: isCustomNoteOnly ? 'revised' : 'approved',
+        optionId: isCustomNoteOnly
+          ? ''
+          : currentDraft.optionId || d.recommendation || d.options[0]?.id || '',
+        customNoteOnly: isCustomNoteOnly,
+      };
+    }
+    const entries = pendingList
+      .map((item) => ({ decision: item, draft: mapToSubmit[item.id] }))
+      .filter((x): x is { decision: Decision; draft: DecisionDraft } => isDraftStaged(x.draft));
+    await submitBatch(entries, true);
+  };
+
   return (
     <>
-      <div className="cw-popover cw-modal-pop flex max-h-[52vh] w-full flex-col overflow-hidden rounded-2xl">
+      <div className="cw-popover cw-modal-pop flex max-h-[58vh] w-full flex-col overflow-hidden rounded-2xl">
         {/* Compact Header */}
         <div className="flex items-center justify-between gap-2 border-b border-[var(--cw-border)] px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -168,6 +404,14 @@ export const DecisionPopover: React.FC = () => {
             <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${risk.color}`}>
               {risk.label}
             </span>
+            {showCrossSessionTarget && previewTargetSess && (
+              <span
+                title={`拍板结果将自动回传给「${formatDecisionTargetLabel(previewTargetSess)}」，不会发送到当前子窗口`}
+                className="shrink-0 rounded-md border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-400"
+              >
+                回传至：{formatDecisionTargetLabel(previewTargetSess)}
+              </span>
+            )}
             {resolvedBadge && (
               <span
                 className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${resolvedBadge.color}`}
@@ -178,7 +422,7 @@ export const DecisionPopover: React.FC = () => {
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {pendingList.length > 1 && pendingIdx >= 0 && (
+            {isMultiPending && pendingIdx >= 0 && (
               <div className="mr-1 inline-flex items-center gap-0.5 rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] px-1 py-0.5 text-[10.5px] text-[var(--cw-text-muted)]">
                 <button
                   type="button"
@@ -241,6 +485,50 @@ export const DecisionPopover: React.FC = () => {
           </div>
         </div>
 
+        {/* Multi-Decision Batch Stepper Bar */}
+        {isMultiPending && (
+          <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--cw-border)]/70 bg-[var(--cw-card-soft)]/55 px-3.5 py-1.5 text-[11px]">
+            <span className="shrink-0 text-[10.5px] text-[var(--cw-text-faint)]">
+              已定 {stagedCount}/{pendingList.length}：
+            </span>
+            {pendingList.map((item, idx) => {
+              const draft = draftsById[item.id];
+              const staged = isDraftStaged(draft);
+              const isCurrent = item.id === d.id;
+              const effStatus = staged && draft ? resolveEffectiveDraft(item, draft).status : null;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveDecisionModal(item)}
+                  className={`inline-flex max-w-[160px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 transition ${
+                    isCurrent
+                      ? 'border-blue-500/60 bg-blue-500/12 font-medium text-[var(--cw-text)]'
+                      : staged
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/15'
+                        : 'border-[var(--cw-border)] bg-[var(--cw-surface)] text-[var(--cw-text-muted)] hover:text-[var(--cw-text)]'
+                  }`}
+                >
+                  {staged ? (
+                    <Check
+                      className={`h-3 w-3 shrink-0 ${
+                        effStatus === 'rejected'
+                          ? 'text-rose-400'
+                          : effStatus === 'dismissed'
+                            ? 'text-[var(--cw-text-faint)]'
+                            : 'text-emerald-500'
+                      }`}
+                    />
+                  ) : (
+                    <span className="font-mono text-[10px] opacity-75">{idx + 1}</span>
+                  )}
+                  <span className="truncate">{item.title}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Scrollable Body */}
         <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-2.5 text-xs">
           {/* Compact Summary */}
@@ -282,7 +570,15 @@ export const DecisionPopover: React.FC = () => {
                   type="button"
                   disabled={!isPending}
                   onClick={() =>
-                    setSelectedOptionId((prev) => (prev === opt.id ? '' : opt.id))
+                    updateCurrentDraft((prev) => {
+                      const nextOpt = prev.optionId === opt.id ? '' : opt.id;
+                      return {
+                        ...prev,
+                        optionId: nextOpt,
+                        status: nextOpt ? 'approved' : undefined,
+                        customNoteOnly: false,
+                      };
+                    })
                   }
                   className={`w-full rounded-xl border px-3 py-2 text-left transition ${
                     isSelected
@@ -326,7 +622,12 @@ export const DecisionPopover: React.FC = () => {
             <input
               type="text"
               value={note}
-              onChange={(e) => setNote(e.target.value)}
+              onChange={(e) =>
+                updateCurrentDraft((prev) => ({
+                  ...prev,
+                  note: e.target.value,
+                }))
+              }
               placeholder="自由意见（可直接填写后提交，不必勾选上方预设选项）"
               className="w-full rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/50 px-3 py-1.5 text-[11.5px] outline-none placeholder:text-[var(--cw-text-faint)] focus:border-blue-500"
             />
@@ -341,41 +642,96 @@ export const DecisionPopover: React.FC = () => {
 
         {/* Footer Actions (only when pending) */}
         {isPending && (
-          <div className="flex items-center justify-between gap-2 border-t border-[var(--cw-border)] px-3.5 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--cw-border)] px-3.5 py-2">
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 disabled={submitting}
                 title="静默关闭该决策卡，不通知 PMO"
-                onClick={() => void handleResolve('dismissed')}
-                className="rounded-lg px-2 py-1 text-[11.5px] text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)] disabled:opacity-50"
+                onClick={() => void handleAction('dismissed')}
+                className={`rounded-lg px-2 py-1 text-[11.5px] transition disabled:opacity-50 ${
+                  currentDraft.status === 'dismissed'
+                    ? 'bg-[var(--cw-surface-hover)] font-medium text-[var(--cw-text)]'
+                    : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
+                }`}
               >
-                忽略关闭
+                {isMultiPending ? '标为忽略' : '忽略关闭'}
               </button>
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => void handleResolve('rejected')}
-                className="rounded-lg px-2 py-1 text-[11.5px] text-rose-400 transition hover:bg-rose-500/10 disabled:opacity-50"
+                onClick={() => void handleAction('rejected')}
+                className={`rounded-lg px-2 py-1 text-[11.5px] text-rose-400 transition disabled:opacity-50 ${
+                  currentDraft.status === 'rejected'
+                    ? 'bg-rose-500/15 font-medium'
+                    : 'hover:bg-rose-500/10'
+                }`}
               >
-                驳回
+                {isMultiPending ? '标为驳回' : '驳回'}
               </button>
-            </div>
-            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => void handleResolve('revised')}
-                className="flex items-center gap-1 rounded-lg border border-[var(--cw-border-strong)] px-2.5 py-1 text-[11.5px] transition hover:bg-[var(--cw-surface-hover)] disabled:opacity-50"
+                onClick={() => void handleAction('revised')}
+                className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] transition disabled:opacity-50 ${
+                  currentDraft.status === 'revised'
+                    ? 'border-amber-500/40 bg-amber-500/12 text-amber-500'
+                    : 'border-[var(--cw-border-strong)] hover:bg-[var(--cw-surface-hover)]'
+                }`}
               >
                 <RotateCcw className="h-3 w-3" />
-                退回调整
+                <span>{isMultiPending ? '退回调整' : '退回调整'}</span>
               </button>
-              {isCustomNoteOnly ? (
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {isMultiPending ? (
+                <>
+                  {!allPendingStaged && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() =>
+                        void handleAction(
+                          isCustomNoteOnly ? 'revised' : 'approved',
+                          isCustomNoteOnly ? { customNoteOnly: true } : undefined
+                        )
+                      }
+                      className="flex items-center gap-1 rounded-lg border border-[var(--cw-border-strong)] bg-[var(--cw-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)] disabled:opacity-50"
+                    >
+                      <span>
+                        {isCustomNoteOnly
+                          ? '定好意见 · 下一项'
+                          : selectedOptionId
+                            ? '定好此项 · 下一项'
+                            : '选推荐 · 下一项'}
+                      </span>
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={submitting || (stagedCount === 0 && !selectedOptionId && !trimmedNote)}
+                    onClick={() => void handleBatchSubmitAll()}
+                    className={`flex items-center gap-1 rounded-lg px-3 py-1 text-[11.5px] font-medium text-white transition disabled:opacity-45 ${
+                      allPendingStaged
+                        ? 'bg-blue-600 hover:bg-blue-500'
+                        : 'bg-blue-600/85 hover:bg-blue-600'
+                    }`}
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>
+                      {allPendingStaged
+                        ? `统一发出全部决策 (${pendingList.length}/${pendingList.length})`
+                        : `统一发出 (${stagedCount}/${pendingList.length})`}
+                    </span>
+                  </button>
+                </>
+              ) : isCustomNoteOnly ? (
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={() => void handleResolve('revised', { customNoteOnly: true })}
+                  onClick={() => void handleAction('revised', { customNoteOnly: true })}
                   className="flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1 text-[11.5px] font-medium text-white transition hover:bg-blue-500 disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-3 w-3" />
@@ -385,7 +741,7 @@ export const DecisionPopover: React.FC = () => {
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={() => void handleResolve('approved')}
+                  onClick={() => void handleAction('approved')}
                   className="flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1 text-[11.5px] font-medium text-white transition hover:bg-blue-500 disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-3 w-3" />

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import type {
-  AppUpdateState,
+import {
+  resolveDecisionTargetSession,
+  type AppUpdateState,
   ChatAttachment,
   ChatMessage,
   CliSharePolicy,
@@ -19,6 +20,7 @@ import type {
   PmoIncident,
   Project,
   ProjectRuleFile,
+  QueuedChatMessage,
   QuotaWindowSummary,
   RelayConfig,
   RelayRuntimeStatus,
@@ -27,6 +29,7 @@ import type {
   Role,
   ServerWsEvent,
   Session,
+  SessionReport,
   SkillDescriptor,
   SkillTier,
   SubagentTraceInfo,
@@ -170,6 +173,7 @@ interface CoveState {
   sessions: Session[];
   scratchSessions: Session[];
   activeSessionId: string;
+  activeGoalOverviewId: string | null;
   draftTask: {
     track: GoalTrack;
     parentGoalId?: string | null;
@@ -179,7 +183,16 @@ interface CoveState {
   messagesBySession: Record<string, ChatMessage[]>;
   streamingBySession: Record<string, StreamingDraft | null>;
   planBySession: Record<string, PlanItem[]>;
+  queuedBySession: Record<string, QueuedChatMessage[]>;
+  reportsBySession: Record<string, SessionReport[]>;
+  unreadReportCounts: Record<string, number>;
+  reportInboxOpen: boolean;
+  reportInboxOpenSource: 'auto' | 'user';
+  reportInboxAutoOpenSuppressed: boolean;
+  highlightedMessageId: string | null;
   sendingSessionIds: Record<string, boolean>;
+  compactingSessionIds: Record<string, boolean>;
+  rotatingPmo: boolean;
 
   activeDecisionModal: Decision | null;
   editingRole: Role | null;
@@ -218,6 +231,9 @@ interface CoveState {
   showToast: (msg: string) => void;
 
   setActiveDecisionModal: (d: Decision | null) => void;
+  setReportInboxOpen: (open: boolean, source?: 'auto' | 'user' | 'outside') => void;
+  jumpToMessage: (messageId: string) => void;
+  refreshSessionReports: (sessionId: string) => Promise<void>;
   setEditingRole: (r: Role | null) => void;
   setCreatingRole: (v: boolean) => void;
   setPairModalOpen: (open: boolean) => void;
@@ -250,6 +266,7 @@ interface CoveState {
   ) => Promise<Project>;
   deleteProject: (projectId: string) => Promise<void>;
   selectSession: (sessionId: string) => Promise<void>;
+  openGoalOverview: (goalId: string) => void;
   openPmoConsole: () => Promise<void>;
   openTaskCabin: (goalId: string) => Promise<void>;
   startDraftTask: (
@@ -283,6 +300,30 @@ interface CoveState {
     sessionId: string,
     payload: {
       content: string;
+      roleId?: string;
+      modelOverride?: string;
+      effortOverride?: string;
+      permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
+      attachments?: ChatAttachment[];
+    }
+  ) => Promise<void>;
+  enqueueChat: (
+    sessionId: string,
+    payload: {
+      content: string;
+      roleId?: string;
+      modelOverride?: string;
+      effortOverride?: string;
+      permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
+      attachments?: ChatAttachment[];
+    }
+  ) => Promise<void>;
+  removeQueuedChat: (sessionId: string, queueId: string) => Promise<void>;
+  steerChat: (
+    sessionId: string,
+    payload: {
+      queueId?: string;
+      content?: string;
       roleId?: string;
       modelOverride?: string;
       effortOverride?: string;
@@ -332,12 +373,22 @@ export const useCoveStore = create<CoveState>((set, get) => ({
   sessions: [],
   scratchSessions: [],
   activeSessionId: 'sess-welcome',
+  activeGoalOverviewId: null,
   draftTask: null,
   sideAskSessionId: null,
   messagesBySession: {},
   streamingBySession: {},
   planBySession: {},
+  queuedBySession: {},
+  reportsBySession: {},
+  unreadReportCounts: {},
+  reportInboxOpen: false,
+  reportInboxOpenSource: 'user',
+  reportInboxAutoOpenSuppressed: false,
+  highlightedMessageId: null,
   sendingSessionIds: {},
+  compactingSessionIds: {},
+  rotatingPmo: false,
 
   activeDecisionModal: null,
   editingRole: null,
@@ -400,8 +451,12 @@ export const useCoveStore = create<CoveState>((set, get) => ({
     get().setGenieTheme(next);
   },
   setActiveNav: (tab) => set({ activeNav: tab }),
-  setRightPaneOpen: (open) => set({ rightPaneOpen: open }),
-  setRightPaneTab: (tab) => set({ rightPaneTab: tab, rightPaneOpen: true }),
+  setRightPaneOpen: (open) =>
+    set((s) => ({
+      rightPaneOpen: open,
+      reportInboxOpen: open ? false : s.reportInboxOpen,
+    })),
+  setRightPaneTab: (tab) => set({ rightPaneTab: tab, rightPaneOpen: true, reportInboxOpen: false }),
   clearSessionPlan: (sessionId) =>
     set((s) => {
       const next = { ...s.planBySession };
@@ -416,6 +471,39 @@ export const useCoveStore = create<CoveState>((set, get) => ({
   },
 
   setActiveDecisionModal: (d) => set({ activeDecisionModal: d }),
+  setReportInboxOpen: (open, source = 'user') =>
+    set((s) => {
+      if (open && source === 'auto' && s.rightPaneOpen) {
+        return s;
+      }
+      return {
+        reportInboxOpen: open,
+        rightPaneOpen: open ? false : s.rightPaneOpen,
+        reportInboxOpenSource: open ? (source === 'auto' ? 'auto' : 'user') : s.reportInboxOpenSource,
+        reportInboxAutoOpenSuppressed:
+          source === 'user' ? !open : s.reportInboxAutoOpenSuppressed,
+      };
+    }),
+  jumpToMessage: (messageId) => {
+    set({ highlightedMessageId: messageId });
+    window.setTimeout(() => {
+      if (get().highlightedMessageId === messageId) {
+        set({ highlightedMessageId: null });
+      }
+    }, 2600);
+  },
+  refreshSessionReports: async (sessionId) => {
+    if (!sessionId) return;
+    try {
+      const res = await api.getSessionReports(sessionId);
+      set((s) => ({
+        reportsBySession: { ...s.reportsBySession, [sessionId]: res.reports },
+        unreadReportCounts: { ...s.unreadReportCounts, [sessionId]: res.unreadCount },
+      }));
+    } catch {
+      // Ignore transient fetch errors
+    }
+  },
   setEditingRole: (r) => set({ editingRole: r }),
   setCreatingRole: (v) => set({ creatingRole: v }),
   setPairModalOpen: (open) => set({ pairModalOpen: open }),
@@ -597,20 +685,34 @@ export const useCoveStore = create<CoveState>((set, get) => ({
       worktrees: board.worktrees,
       activeRuns: board.activeRuns,
       openIncidents: board.openIncidents ?? [],
+      unreadReportCounts: board.unreadReportCounts ?? {},
       deliveryRuns,
       sessions,
       skills: skillScan.skills,
       ruleFiles: skillScan.ruleFiles,
       loops,
       activeSessionId: firstSessionId,
+      activeGoalOverviewId: null,
       draftTask: null,
       sideAskSessionId: sideSession?.id || null,
     }));
 
     if (firstSessionId) {
-      const msgs = await api.getMessages(firstSessionId);
+      const [msgs, queueRes, reportsRes] = await Promise.all([
+        api.getMessages(firstSessionId),
+        api.getSessionQueue(firstSessionId).catch(() => ({ items: [] as QueuedChatMessage[] })),
+        api
+          .getSessionReports(firstSessionId)
+          .catch(() => ({ sessionId: firstSessionId, reports: [] as SessionReport[], unreadCount: 0 })),
+      ]);
       set((s) => ({
         messagesBySession: { ...s.messagesBySession, [firstSessionId]: msgs },
+        queuedBySession: { ...s.queuedBySession, [firstSessionId]: queueRes.items },
+        reportsBySession: { ...s.reportsBySession, [firstSessionId]: reportsRes.reports },
+        unreadReportCounts: {
+          ...s.unreadReportCounts,
+          [firstSessionId]: reportsRes.unreadCount,
+        },
       }));
     }
     if (sideSession) {
@@ -634,6 +736,7 @@ export const useCoveStore = create<CoveState>((set, get) => ({
       worktrees: board.worktrees,
       activeRuns: board.activeRuns,
       openIncidents: board.openIncidents ?? [],
+      unreadReportCounts: board.unreadReportCounts ?? s.unreadReportCounts,
     }));
   },
 
@@ -693,11 +796,38 @@ export const useCoveStore = create<CoveState>((set, get) => ({
   },
 
   selectSession: async (sessionId) => {
-    set({ activeSessionId: sessionId, activeNav: 'chat', draftTask: null });
-    const msgs = await api.getMessages(sessionId);
+    set({
+      activeSessionId: sessionId,
+      activeGoalOverviewId: null,
+      activeNav: 'chat',
+      draftTask: null,
+      reportInboxOpen: false,
+    });
+    const [msgs, queueRes, reportsRes] = await Promise.all([
+      api.getMessages(sessionId),
+      api.getSessionQueue(sessionId).catch(() => ({ items: [] as QueuedChatMessage[] })),
+      api
+        .getSessionReports(sessionId)
+        .catch(() => ({ sessionId, reports: [] as SessionReport[], unreadCount: 0 })),
+    ]);
     set((s) => ({
       messagesBySession: { ...s.messagesBySession, [sessionId]: msgs },
+      queuedBySession: { ...s.queuedBySession, [sessionId]: queueRes.items },
+      reportsBySession: { ...s.reportsBySession, [sessionId]: reportsRes.reports },
+      unreadReportCounts: {
+        ...s.unreadReportCounts,
+        [sessionId]: reportsRes.unreadCount,
+      },
     }));
+  },
+
+  openGoalOverview: (goalId) => {
+    set({
+      activeGoalOverviewId: goalId,
+      activeNav: 'chat',
+      draftTask: null,
+      reportInboxOpen: false,
+    });
   },
 
   openPmoConsole: async () => {
@@ -716,6 +846,7 @@ export const useCoveStore = create<CoveState>((set, get) => ({
     set((s) => ({
       sessions: [created, ...s.sessions],
       activeSessionId: created.id,
+      activeGoalOverviewId: null,
       activeNav: 'chat',
       draftTask: null,
     }));
@@ -741,6 +872,7 @@ export const useCoveStore = create<CoveState>((set, get) => ({
     set((s) => ({
       sessions: [created, ...s.sessions.filter((x) => x.id !== created.id)],
       activeSessionId: created.id,
+      activeGoalOverviewId: null,
       activeNav: 'chat',
       draftTask: null,
       messagesBySession: {
@@ -755,6 +887,7 @@ export const useCoveStore = create<CoveState>((set, get) => ({
       targetProjectId === undefined ? get().activeProjectId || null : targetProjectId;
     set({
       draftTask: { track, parentGoalId, targetProjectId: resolvedTarget },
+      activeGoalOverviewId: null,
       activeNav: 'chat',
     });
   },
@@ -801,6 +934,7 @@ export const useCoveStore = create<CoveState>((set, get) => ({
       set((s) => ({
         draftTask: null,
         activeSessionId: created.id,
+        activeGoalOverviewId: null,
         activeNav: 'chat',
         scratchSessions: [created, ...s.scratchSessions.filter((x) => x.id !== created.id)],
         messagesBySession: { ...s.messagesBySession, [created.id]: [] },
@@ -868,7 +1002,9 @@ export const useCoveStore = create<CoveState>((set, get) => ({
 
   rotatePrimaryPmo: async () => {
     const pid = get().activeProjectId;
-    if (!pid) return;
+    if (!pid || get().rotatingPmo) return;
+    set({ rotatingPmo: true });
+    get().showToast('正在由 Agent 生成交接备忘录并切换班次…');
     try {
       const res = await api.rotatePrimaryPmo(pid);
       const [msgs, sessions] = await Promise.all([
@@ -882,9 +1018,15 @@ export const useCoveStore = create<CoveState>((set, get) => ({
         draftTask: null,
         messagesBySession: { ...s.messagesBySession, [res.current.id]: msgs },
       }));
-      get().showToast('已换班至新 PMO 指挥台，当前看板现状与上一任锚点已自动注入');
+      get().showToast(
+        res.summarySource === 'agent'
+          ? '已由 Agent 生成交接备忘录并切至新 PMO 指挥台，首轮自动注入'
+          : '已换班至新 PMO 指挥台，交接锚点将在首轮自动注入'
+      );
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : 'PMO 换班失败');
+    } finally {
+      set({ rotatingPmo: false });
     }
   },
 
@@ -1145,14 +1287,65 @@ export const useCoveStore = create<CoveState>((set, get) => ({
     }
   },
 
+  enqueueChat: async (sessionId, payload) => {
+    try {
+      const res = await api.enqueueChat(sessionId, payload);
+      set((s) => ({
+        queuedBySession: { ...s.queuedBySession, [sessionId]: res.items },
+      }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '排队失败');
+    }
+  },
+
+  removeQueuedChat: async (sessionId, queueId) => {
+    try {
+      const res = await api.removeQueuedChat(sessionId, queueId);
+      set((s) => ({
+        queuedBySession: { ...s.queuedBySession, [sessionId]: res.items },
+      }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '移除排队消息失败');
+    }
+  },
+
+  steerChat: async (sessionId, payload) => {
+    try {
+      await api.steerChat(sessionId, payload);
+      get().showToast('已插队纠偏，正在切入新指令');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '插队执行失败');
+    }
+  },
+
   compactSession: async (sessionId) => {
-    const res = await api.compactSession(sessionId);
-    const msgs = await api.getMessages(sessionId);
+    if (!sessionId || get().compactingSessionIds[sessionId]) return;
     set((s) => ({
-      sessions: s.sessions.map((sess) => (sess.id === res.session.id ? res.session : sess)),
-      messagesBySession: { ...s.messagesBySession, [sessionId]: msgs },
+      compactingSessionIds: { ...s.compactingSessionIds, [sessionId]: true },
     }));
-    get().showToast('已锚点压缩上下文并保留第一性原理');
+    get().showToast('正在由 Agent 提炼结构化上下文摘要…');
+    try {
+      const res = await api.compactSession(sessionId);
+      const msgs = await api.getMessages(sessionId);
+      set((s) => ({
+        sessions: s.sessions.map((sess) => (sess.id === res.session.id ? res.session : sess)),
+        scratchSessions: s.scratchSessions.map((sess) =>
+          sess.id === res.session.id ? res.session : sess
+        ),
+        messagesBySession: { ...s.messagesBySession, [sessionId]: msgs },
+      }));
+      get().showToast(
+        res.summarySource === 'agent'
+          ? '已由 Agent 生成结构化压缩摘要，下一轮自动注入'
+          : '已锚点压缩上下文，下一轮自动注入'
+      );
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : '压缩上下文失败');
+    } finally {
+      set((s) => ({
+        compactingSessionIds: { ...s.compactingSessionIds, [sessionId]: false },
+      }));
+    }
   },
 
   cancelSession: async (sessionId) => {
@@ -1363,6 +1556,30 @@ export const useCoveStore = create<CoveState>((set, get) => ({
               }
               break;
             }
+            case 'session:queue': {
+              const { sessionId, items } = event.payload;
+              set((s) => ({
+                queuedBySession: {
+                  ...s.queuedBySession,
+                  [sessionId]: items,
+                },
+              }));
+              break;
+            }
+            case 'session:reports': {
+              const { sessionId, reports, unreadCount } = event.payload;
+              set((s) => ({
+                reportsBySession: {
+                  ...s.reportsBySession,
+                  [sessionId]: reports,
+                },
+                unreadReportCounts: {
+                  ...s.unreadReportCounts,
+                  [sessionId]: unreadCount,
+                },
+              }));
+              break;
+            }
             case 'session:updated': {
               const updated = event.payload.session;
               const isScratch = updated.projectId === SCRATCH_PROJECT_ID;
@@ -1414,12 +1631,20 @@ export const useCoveStore = create<CoveState>((set, get) => ({
             case 'decision:created': {
               const dec = event.payload.decision;
               if (dec.projectId === get().activeProjectId) {
-                const inChat = get().activeNav === 'chat';
+                const state = get();
+                const inChat = state.activeNav === 'chat';
+                const targetSess = resolveDecisionTargetSession(dec, state.sessions, {
+                  activeSessionId: state.activeSessionId,
+                });
+                const shouldAutoOpen =
+                  inChat &&
+                  !state.activeDecisionModal &&
+                  Boolean(targetSess && targetSess.id === state.activeSessionId);
                 set((s) => ({
                   decisions: [dec, ...s.decisions.filter((x) => x.id !== dec.id)],
-                  ...(inChat ? { activeDecisionModal: dec } : {}),
+                  ...(shouldAutoOpen ? { activeDecisionModal: dec } : {}),
                 }));
-                if (!inChat) {
+                if (!shouldAutoOpen) {
                   get().showToast(`新待拍板：${dec.title}`);
                 }
                 void get().refreshBoard();

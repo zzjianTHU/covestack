@@ -160,7 +160,10 @@ export class WorktreeWriteLock {
     }
   }
 
-  async acquire(key: string, meta: LeaseHolder = {}): Promise<() => void> {
+  async acquireWithContext(
+    key: string,
+    meta: LeaseHolder = {}
+  ): Promise<{ release: () => void; context: { key: string; holderRunId: string; fencingToken: number; signal: AbortSignal } | null }> {
     const prev = this.tails.get(key);
     let releaseCurrent!: () => void;
     const current = new Promise<void>((resolve) => {
@@ -173,6 +176,7 @@ export class WorktreeWriteLock {
     let token: number | undefined;
     let heartbeat: NodeJS.Timeout | undefined;
     let released = false;
+    const leaseAbort = new AbortController();
     const release = () => {
       if (released) return;
       released = true;
@@ -194,23 +198,42 @@ export class WorktreeWriteLock {
             if (manager.renewLease(key, lease.holderRunId, lease.fencingToken)) return;
             clearInterval(heartbeat);
             console.warn(`Lost worktree lease: ${key}`);
+            leaseAbort.abort(new Error(`Lost worktree lease: ${key}`));
           } catch (error) {
             // Transient contention can be retried on the next heartbeat.
             if (!isSqliteBusy(error)) console.warn(`Failed to renew worktree lease: ${key}`, error);
           }
         }, manager.renewIntervalMs).unref();
+        return {
+          release,
+          context: {
+            key,
+            holderRunId: lease.holderRunId,
+            fencingToken: lease.fencingToken,
+            signal: leaseAbort.signal,
+          },
+        };
       } catch (error) {
         release();
         throw error;
       }
     }
+    return { release, context: null };
+  }
+
+  async acquire(key: string, meta: LeaseHolder = {}): Promise<() => void> {
+    const { release } = await this.acquireWithContext(key, meta);
     return release;
   }
 
-  async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const release = await this.acquire(key);
+  async withLock<T>(
+    key: string,
+    fn: (lease: { key: string; holderRunId: string; fencingToken: number; signal: AbortSignal } | null) => Promise<T>,
+    meta: LeaseHolder = {}
+  ): Promise<T> {
+    const { release, context } = await this.acquireWithContext(key, meta);
     try {
-      return await fn();
+      return await fn(context);
     } finally {
       release();
     }

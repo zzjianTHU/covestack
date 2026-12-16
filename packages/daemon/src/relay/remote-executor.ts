@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -56,13 +56,52 @@ const DEFAULT_SHARE_POLICY: CliSharePolicy = {
 export class RemoteExecutorHost {
   private readonly activeJobs = new Map<string, ActiveHostedJob>();
   private readonly recentJobs: RemoteHostedJobInfo[] = [];
+  private readonly dirLocks = new Map<string, Promise<void>>();
+  private readonly runtimeDir: string;
 
   constructor(
     private readonly db: DbHandle,
     private readonly dataDir: string,
     private readonly hostIdentity: NodeIdentity,
     private readonly broadcastLocal?: (event: ServerWsEvent) => void
-  ) {}
+  ) {
+    // Keep remote execution dirs physically separate from ~/.coveworker (which stores DB and host private keys)
+    // so Seatbelt deny-read on ~/.coveworker never blocks remote worktrees or caches.
+    this.runtimeDir = `${path.resolve(dataDir)}-runtime`;
+  }
+
+  private resolveDeviceTrustTier(device: TrustedDeviceInfo): RemoteTrustTier {
+    if (device.isOwnerDevice || device.relayScopes.includes('tier:self_24x7')) {
+      return 'self_24x7';
+    }
+    return 'friend';
+  }
+
+  private hasCliShareScope(device: TrustedDeviceInfo): boolean {
+    if (device.isOwnerDevice) return true;
+    return device.relayScopes.some(
+      (s) => s === 'friend_cli' || s === 'direct_cli' || s === 'tier:friend' || s === 'tier:self_24x7'
+    );
+  }
+
+  private async acquireDirLock(dirKey: string): Promise<() => void> {
+    const prev = this.dirLocks.get(dirKey);
+    let releaseCurrent!: () => void;
+    const current = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    this.dirLocks.set(dirKey, current);
+    await prev;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (this.dirLocks.get(dirKey) === current) {
+        this.dirLocks.delete(dirKey);
+      }
+      releaseCurrent();
+    };
+  }
 
   getSharePolicy(): CliSharePolicy {
     const row = this.db
@@ -174,11 +213,9 @@ export class RemoteExecutorHost {
     nodeName: string;
   } {
     const policy = this.getSharePolicy();
-    const trustTier: RemoteTrustTier = callerDevice.isOwnerDevice
-      ? 'self_24x7'
-      : policy.trustTier;
+    const trustTier = this.resolveDeviceTrustTier(callerDevice);
 
-    if (!policy.enabled && !callerDevice.isOwnerDevice) {
+    if ((!policy.enabled && !callerDevice.isOwnerDevice) || !this.hasCliShareScope(callerDevice)) {
       return { offers: [], trustTier, nodeName: this.hostIdentity.displayName };
     }
 
@@ -258,6 +295,9 @@ export class RemoteExecutorHost {
     if (!device.active || (device.expiresAt != null && device.expiresAt <= Date.now())) {
       return failBeforeStart('设备授权已过期或被吊销');
     }
+    if (!this.hasCliShareScope(device)) {
+      return failBeforeStart('该设备未获得远端 CLI 调用授权');
+    }
     if (!policy.enabled && !device.isOwnerDevice) {
       return failBeforeStart('宿主机未开启共享算力');
     }
@@ -274,11 +314,11 @@ export class RemoteExecutorHost {
       return failBeforeStart(`宿主机不存在引擎 ${msg.engineId}`);
     }
 
-    const trustTier: RemoteTrustTier = device.isOwnerDevice ? 'self_24x7' : policy.trustTier;
+    const trustTier = this.resolveDeviceTrustTier(device);
     const assess = assessEngineSandboxCompatibility(rawEngine);
     if (trustTier === 'friend' && !assess.sandboxSupported) {
       return failBeforeStart(
-        assess.reason || `引擎 ${rawEngine.name} 不满足好友强沙箱隔离要求`
+        assess.reason || `引擎 ${rawEngine.name} 不满足好友隔离要求`
       );
     }
 
@@ -315,10 +355,17 @@ export class RemoteExecutorHost {
       )
       .run(`pul_${randomUUID().slice(0, 12)}`, device.id, msg.projectId, msg.sessionId, Date.now());
 
-    const safeSession = msg.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const worktreeDir = path.join(this.dataDir, 'peer-wt', safeSession);
-    const shouldSandbox =
-      trustTier === 'friend' && process.platform === 'darwin' && rawEngine.id !== 'mock';
+    const isReadOnly = msg.permission === 'read_only' || msg.permissionPreset === 'read_only';
+    const dirKey = createHash('sha256')
+      .update(`${device.id}:${msg.projectId}:${msg.sessionId}:${msg.roleSlug || 'default'}`)
+      .digest('hex')
+      .slice(0, 20);
+    const worktreeDir = path.join(this.runtimeDir, 'peer-wt', dirKey);
+    const useDarwinSeatbelt =
+      trustTier === 'friend' &&
+      process.platform === 'darwin' &&
+      rawEngine.id !== 'mock' &&
+      fs.existsSync('/usr/bin/sandbox-exec');
 
     const jobInfo: RemoteHostedJobInfo = {
       runId: msg.runId,
@@ -330,7 +377,7 @@ export class RemoteExecutorHost {
       branchName: msg.branchName,
       trustTier,
       status: 'running',
-      sandboxed: shouldSandbox,
+      sandboxed: useDarwinSeatbelt,
       tokensUsed: 0,
       startedAt: Date.now(),
     };
@@ -347,11 +394,13 @@ export class RemoteExecutorHost {
     this.activeJobs.set(msg.runId, jobState);
     this.broadcastLocal?.({ type: 'remote_job:updated', payload: { job: { ...jobInfo } } });
 
+    const releaseDirLock = await this.acquireDirLock(dirKey);
     let gitProxyServer: http.Server | null = null;
     let mcpProxyServer: http.Server | null = null;
     let apiKeyProxy: ApiKeyProxyHandle | null = null;
     let sandboxCleanup: (() => void) | null = null;
     let sandboxCacheDir: string | null = null;
+    let syncVerified = false;
 
     try {
       const { server: gitSrv, baseUrl: gitProxyUrl } = await this.startGitHttpBridgeServer(
@@ -366,6 +415,7 @@ export class RemoteExecutorHost {
         targetDir: worktreeDir,
         branchName: msg.branchName,
       });
+      syncVerified = true;
 
       const { server: mcpSrv, mcpUrl } = await this.startMcpBridgeServer(
         jobState,
@@ -378,25 +428,62 @@ export class RemoteExecutorHost {
 
       let execEngine: EngineConfig = {
         ...rawEngine,
-        envVars: { ...(rawEngine.envVars ?? {}) },
+        envVars: {
+          ...(rawEngine.envVars ?? {}),
+          COVE_DISABLE_GLOBAL_MCP_MUTATION: '1',
+        },
       };
 
-      // Never expose real API keys inside sandbox child process env; apply macOS Seatbelt on darwin
-      if (shouldSandbox) {
-        const proxyPrep = await this.prepareApiKeyProxy(execEngine);
-        if (proxyPrep) {
+      const internalRunId = randomUUID().slice(0, 12);
+      // Prepare isolated runtime cache & API key proxy on ALL platforms in friend mode.
+      if (trustTier === 'friend' && rawEngine.id !== 'mock') {
+        sandboxCacheDir = path.join(this.runtimeDir, 'peer-worktrees', `${internalRunId}.cache`);
+        fs.mkdirSync(sandboxCacheDir, { recursive: true });
+        execEngine.envVars = {
+          ...execEngine.envVars,
+          COVE_ISOLATED_ENV: '1',
+          npm_config_cache: path.join(sandboxCacheDir, 'npm'),
+          XDG_CACHE_HOME: path.join(sandboxCacheDir, 'xdg'),
+          COREPACK_HOME: path.join(sandboxCacheDir, 'corepack'),
+          TMPDIR: path.join(sandboxCacheDir, 'tmp'),
+        };
+        fs.mkdirSync(execEngine.envVars.TMPDIR, { recursive: true });
+
+        if (assess.authMode === 'api_key') {
+          const proxyPrep = await this.prepareApiKeyProxy(execEngine, sandboxCacheDir);
+          if (!proxyPrep) {
+            throw new Error(`无法为引擎 ${rawEngine.name} 初始化好友模式 API Key 隔离代理`);
+          }
           apiKeyProxy = proxyPrep.proxy;
           execEngine = proxyPrep.engine;
         }
-        sandboxCacheDir = path.join(this.dataDir, 'peer-worktrees', `${msg.runId}.cache`);
-        fs.mkdirSync(sandboxCacheDir, { recursive: true });
-        if (process.platform === 'darwin') {
-          const sandboxDir = path.join(this.dataDir, 'peer-sandbox');
+
+        if (useDarwinSeatbelt) {
+          const sandboxDir = path.join(this.runtimeDir, 'peer-sandbox');
           const runtimeOpts = getEngineSandboxRuntimeOptions(rawEngine);
+          const extraProfileDirs = [
+            execEngine.envVars?.CLAUDE_CONFIG_DIR,
+            execEngine.envVars?.CODEX_HOME,
+          ].filter((d): d is string => Boolean(d));
+          const allowedWriteDirs = [
+            ...(isReadOnly ? [] : [worktreeDir]),
+            sandboxCacheDir,
+            ...runtimeOpts.allowedWriteDirs,
+            ...extraProfileDirs,
+          ];
+          const allowedReadDirs = [
+            worktreeDir,
+            sandboxCacheDir,
+            ...runtimeOpts.allowedWriteDirs,
+            ...extraProfileDirs,
+          ];
           const profile = writeTempSandboxProfile(sandboxDir, {
-            allowedWriteDirs: [worktreeDir, sandboxCacheDir, ...runtimeOpts.allowedWriteDirs],
+            allowedWriteDirs,
+            allowedReadDirs,
             allowedWriteLiterals: runtimeOpts.allowedWriteLiterals,
+            allowedWriteRegexes: runtimeOpts.allowedWriteRegexes,
             allowUserKeychain: runtimeOpts.allowUserKeychain,
+            readOnly: isReadOnly,
           });
           sandboxCleanup = profile.cleanup;
           execEngine.envVars = {
@@ -404,14 +491,6 @@ export class RemoteExecutorHost {
             COVE_SANDBOX_PROFILE_PATH: profile.profilePath,
           };
         }
-        execEngine.envVars = {
-          ...execEngine.envVars,
-          npm_config_cache: path.join(sandboxCacheDir, 'npm'),
-          XDG_CACHE_HOME: path.join(sandboxCacheDir, 'xdg'),
-          COREPACK_HOME: path.join(sandboxCacheDir, 'corepack'),
-          TMPDIR: path.join(sandboxCacheDir, 'tmp'),
-        };
-        fs.mkdirSync(execEngine.envVars.TMPDIR, { recursive: true });
       }
 
       const adapter = getCliAdapter(execEngine.type);
@@ -482,7 +561,14 @@ export class RemoteExecutorHost {
         },
       });
 
-      const pushRes = await this.flushPushChanges(jobState);
+      if (jobState.controller.signal.aborted || jobInfo.status === 'stopped') {
+        throw new Error('Aborted: 宿主机已中止该远程任务');
+      }
+
+      const pushRes =
+        !isReadOnly && syncVerified
+          ? await this.flushPushChanges(jobState)
+          : { pushed: false, commitSha: null };
       const totalTokens = inputTokens + outputTokens;
       if (totalTokens > 0) {
         this.db
@@ -507,8 +593,8 @@ export class RemoteExecutorHost {
       });
     } catch (err) {
       const stopped = jobInfo.status === 'stopped' || jobState.controller.signal.aborted;
-      if (!stopped) {
-        // Best-effort sync of partial edits before reporting non-abort failures
+      if (!stopped && syncVerified && !isReadOnly) {
+        // Only sync partial edits if initial repo sync succeeded and run is writable
         await this.flushPushChanges(jobState).catch(() => {});
       }
       const errMsg = stopped
@@ -540,11 +626,13 @@ export class RemoteExecutorHost {
       await new Promise<void>((r) => (gitProxyServer ? gitProxyServer.close(() => r()) : r()));
       mcpProxyServer?.closeAllConnections?.();
       await new Promise<void>((r) => (mcpProxyServer ? mcpProxyServer.close(() => r()) : r()));
+      releaseDirLock();
     }
   }
 
   private async prepareApiKeyProxy(
-    engine: EngineConfig
+    engine: EngineConfig,
+    tempRoot?: string
   ): Promise<{ proxy: ApiKeyProxyHandle; engine: EngineConfig } | null> {
     const env = engine.envVars ?? {};
     if (engine.type === 'claude' && (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY)) {
@@ -579,12 +667,28 @@ export class RemoteExecutorHost {
         injectHeaders: { authorization: `Bearer ${env.OPENAI_API_KEY}` },
         stripHeaders: ['authorization'],
       });
+      let nextCodexHome = env.CODEX_HOME;
+      if (env.CODEX_HOME && tempRoot) {
+        const isolatedCodexHome = path.join(tempRoot, 'codex-home');
+        fs.mkdirSync(isolatedCodexHome, { recursive: true });
+        const srcConfig = path.join(env.CODEX_HOME, 'config.toml');
+        if (fs.existsSync(srcConfig)) {
+          const originalToml = fs.readFileSync(srcConfig, 'utf8');
+          const rewritten = originalToml.replace(
+            /^(\s*base_url\s*=\s*)(["']).*?\2/gm,
+            `$1${JSON.stringify(proxy.proxyBaseUrl)}`
+          );
+          fs.writeFileSync(path.join(isolatedCodexHome, 'config.toml'), rewritten, { mode: 0o600 });
+        }
+        nextCodexHome = isolatedCodexHome;
+      }
       return {
         proxy,
         engine: {
           ...engine,
           envVars: {
             ...env,
+            ...(nextCodexHome ? { CODEX_HOME: nextCodexHome } : {}),
             OPENAI_BASE_URL: proxy.proxyBaseUrl,
             OPENAI_API_KEY: 'cove-proxy-placeholder',
           },
@@ -711,26 +815,19 @@ export class RemoteExecutorHost {
               );
               return;
             }
-            if (
-              toolName === 'worktree_diff' ||
-              toolName === 'delivery_trigger' ||
-              toolName.startsWith('tabbit_') ||
-              toolName.startsWith('desktop_')
-            ) {
-              await this.flushPushChanges(job).catch(() => {});
-            }
           }
         } catch {
           // forward JSON parsing/validation errors cleanly
         }
 
         const reqId = `mcp_${randomUUID().slice(0, 10)}`;
+        // Generous 5.5m timeout so Human-in-the-Loop approval modals on A have time to be confirmed.
         const timer = setTimeout(() => {
           job.pendingMcp.delete(reqId);
           if (!res.headersSent) {
             res.writeHead(504).end('MCP tunnel timeout');
           }
-        }, 60_000);
+        }, 330_000);
         job.pendingMcp.set(reqId, (mcpRes) => {
           clearTimeout(timer);
           res.writeHead(mcpRes.status || 200, mcpRes.headers);

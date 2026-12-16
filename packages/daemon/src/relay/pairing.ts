@@ -4,6 +4,7 @@ import type {
   PairingTicketKind,
   PendingPairingRequest,
   ProjectMemberRole,
+  RemoteTrustTier,
   ServerWsEvent,
   TrustedDeviceInfo,
 } from '@coveworker/shared';
@@ -24,6 +25,7 @@ import {
 
 interface TicketScopeJson {
   suggestedRole?: ProjectMemberRole;
+  trustTier?: RemoteTrustTier;
   dailyRunLimit?: number | null;
   dailyTokenLimit?: number | null;
 }
@@ -58,6 +60,7 @@ export class PairingManager {
     suggestedRole?: ProjectMemberRole;
     dailyRunLimit?: number | null;
     dailyTokenLimit?: number | null;
+    trustTier?: RemoteTrustTier;
   }): PairingTicketInfo {
     const id = `pt_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
     const secret = crypto.randomBytes(24).toString('base64url');
@@ -69,6 +72,12 @@ export class PairingManager {
     const scope: TicketScopeJson = {
       suggestedRole:
         kind === 'owner_device' ? 'owner' : input.suggestedRole ?? 'contributor',
+      trustTier:
+        kind === 'owner_device'
+          ? 'self_24x7'
+          : input.trustTier === 'self_24x7'
+            ? 'self_24x7'
+            : 'friend',
       dailyRunLimit: input.dailyRunLimit ?? null,
       dailyTokenLimit: input.dailyTokenLimit ?? null,
     };
@@ -310,7 +319,12 @@ export class PairingManager {
       ? 'owner'
       : input.role ?? entry.request.suggestedRole;
 
-    const scopes: string[] = [entry.request.kind];
+    const deviceTier: RemoteTrustTier = isOwnerDevice
+      ? 'self_24x7'
+      : entry.ticketScope.trustTier === 'self_24x7'
+        ? 'self_24x7'
+        : 'friend';
+    const scopes: string[] = [entry.request.kind, `tier:${deviceTier}`];
     if (entry.request.projectId) {
       scopes.push(`project:${entry.request.projectId}:${finalRole}`);
     }
@@ -384,6 +398,7 @@ export class PairingManager {
 
   issueInstantDirectDeviceToken(input: {
     displayName?: string;
+    trustTier?: RemoteTrustTier;
     dailyRunLimit?: number | null;
     dailyTokenLimit?: number | null;
     expiresInHours?: number | null;
@@ -411,7 +426,10 @@ export class PairingManager {
         syntheticPubkey,
         displayName,
         tokenHash,
-        JSON.stringify(['friend_cli']),
+        JSON.stringify([
+          'friend_cli',
+          `tier:${input.trustTier === 'self_24x7' ? 'self_24x7' : 'friend'}`,
+        ]),
         expiresAt,
         input.dailyRunLimit ?? null,
         input.dailyTokenLimit ?? null,

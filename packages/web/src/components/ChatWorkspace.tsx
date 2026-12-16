@@ -14,9 +14,11 @@ import {
   GitBranch,
   GitMerge,
   HelpCircle,
+  Inbox,
   Info,
   Lightbulb,
   MessageSquare,
+  Minimize2,
   Pause,
   Play,
   Plus,
@@ -29,13 +31,21 @@ import {
   Trash2,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
-import type { ChatAttachment, ChatMessage, QuestionPromptCard, Role } from '@coveworker/shared';
+import type {
+  ChatAttachment,
+  ChatMessage,
+  ConsumedReportRef,
+  QuestionPromptCard,
+  Role,
+} from '@coveworker/shared';
 import { api } from '../lib/api';
 import { SCRATCH_PROJECT_ID, useCoveStore } from '../store/useCoveStore';
 import { MarkdownContent } from './MarkdownContent';
 import { MascotAvatar } from './MascotAvatar';
 import { DecisionPopover } from './DecisionModal';
+import { EngineBrandIcon, resolveEngineVendor } from './ui/EngineBrandIcon';
 import { GlassSelect } from './ui/GlassSelect';
 
 interface SlashMenuItem {
@@ -147,6 +157,8 @@ export const ChatWorkspace: React.FC = () => {
     messagesBySession,
     streamingBySession,
     planBySession,
+    queuedBySession,
+    highlightedMessageId,
     sendingSessionIds,
     roles,
     skills,
@@ -165,6 +177,10 @@ export const ChatWorkspace: React.FC = () => {
     handoffNextStage,
     mergeWorktreeLocal,
     sendChat,
+    enqueueChat,
+    removeQueuedChat,
+    steerChat,
+    compactSession,
     cancelSession,
     refreshBoard,
     showToast,
@@ -186,6 +202,10 @@ export const ChatWorkspace: React.FC = () => {
   const [mergingWt, setMergingWt] = useState(false);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [expandedAnchors, setExpandedAnchors] = useState<Record<string, boolean>>({});
+  const [expandedConsumedReports, setExpandedConsumedReports] = useState<Record<string, boolean>>(
+    {}
+  );
+  const [expandedLegacyNotices, setExpandedLegacyNotices] = useState<Record<string, boolean>>({});
   const [streamingStepsCollapsed, setStreamingStepsCollapsed] = useState(true);
   const [planCardCollapsed, setPlanCardCollapsed] = useState(false);
   const [liveElapsedSec, setLiveElapsedSec] = useState(0);
@@ -266,6 +286,11 @@ export const ChatWorkspace: React.FC = () => {
     : activeSessionId
       ? planBySession[activeSessionId] || []
       : [];
+  const activeQueuedMessages = draftTask
+    ? []
+    : activeSessionId
+      ? queuedBySession[activeSessionId] || []
+      : [];
   const isSending = draftTask
     ? Boolean(sendingSessionIds.__draft__)
     : activeSessionId
@@ -291,12 +316,21 @@ export const ChatWorkspace: React.FC = () => {
   const activeRole = roleMap.get(selectedRoleId) || roles[0];
   const activeEngine = activeRole ? engineMap.get(activeRole.primaryEngineId) : undefined;
 
-  const hasConversationMessages = useMemo(
-    () => messages.some((m) => m.senderType !== 'system'),
+  const hasStreamMessages = useMemo(
+    () =>
+      messages.some(
+        (m) =>
+          m.senderType !== 'system' ||
+          !(
+            m.metadata?.kind === 'pmo_rotation_anchor' ||
+            m.metadata?.kind === 'compaction_anchor' ||
+            m.content.trim().startsWith('【PMO 换班锚点交接')
+          )
+      ),
     [messages]
   );
   const isCenteredHero =
-    !isReadOnlyShift && (Boolean(draftTask) || (!hasConversationMessages && !streaming));
+    !isReadOnlyShift && (Boolean(draftTask) || (!hasStreamMessages && !streaming));
 
   const hasStaleStages = Boolean(activeGoal && (activeGoal.staleStages?.length ?? 0) > 0);
   const pendingDecisions = useMemo(
@@ -334,10 +368,20 @@ export const ChatWorkspace: React.FC = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isNearBottom = distanceToBottom <= 80;
+    const isNearBottom = distanceToBottom <= 110;
     stickToBottomRef.current = isNearBottom;
     setShowJumpToBottom((prev) => (prev === !isNearBottom ? prev : !isNearBottom));
   };
+
+  useEffect(() => {
+    if (!highlightedMessageId) return;
+    const target = scrollContainerRef.current?.querySelector(
+      `[data-message-id="${highlightedMessageId}"]`
+    );
+    if (target instanceof HTMLElement) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [highlightedMessageId]);
 
   useEffect(() => {
     stickToBottomRef.current = true;
@@ -460,8 +504,11 @@ export const ChatWorkspace: React.FC = () => {
     }
   };
 
-  const handleSend = async () => {
-    if ((!input.trim() && attachments.length === 0) || isSending || uploadingFiles || isReadOnlyShift) {
+  const handleSend = async (mode: 'default' | 'steer' = 'default') => {
+    if ((!input.trim() && attachments.length === 0) || uploadingFiles || isReadOnlyShift) {
+      return;
+    }
+    if (draftTask && isSending) {
       return;
     }
     const content = input.trim() || '请查看附件';
@@ -473,14 +520,25 @@ export const ChatWorkspace: React.FC = () => {
     stickToBottomRef.current = true;
     setShowJumpToBottom(false);
 
-    if (!draftTask && activeSessionId && /^\/compact$/i.test(content)) {
-      try {
-        await api.compactSession(activeSessionId);
-        await selectSession(activeSessionId);
-        showToast('已压缩当前会话上下文并保留关键锚点');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : '压缩会话失败');
+    if (!draftTask && activeSessionId && isSending) {
+      const payload = {
+        content,
+        roleId: selectedRoleId,
+        modelOverride: modelOverride || undefined,
+        effortOverride: effortOverride || undefined,
+        permissionPreset,
+        attachments: currentAttachments.length ? currentAttachments : undefined,
+      };
+      if (mode === 'steer') {
+        await steerChat(activeSessionId, payload);
+      } else {
+        await enqueueChat(activeSessionId, payload);
       }
+      return;
+    }
+
+    if (!draftTask && activeSessionId && /^\/compact$/i.test(content)) {
+      await compactSession(activeSessionId);
       return;
     }
 
@@ -700,12 +758,26 @@ export const ChatWorkspace: React.FC = () => {
       );
     }
 
-    const isHandoffAnchor =
+    const isRotationAnchor =
       msg.metadata?.kind === 'pmo_rotation_anchor' ||
       msg.content.trim().startsWith('【PMO 换班锚点交接');
+    const isCompactionAnchor = msg.metadata?.kind === 'compaction_anchor';
 
-    if (isHandoffAnchor) {
+    if (isRotationAnchor || isCompactionAnchor) {
       const open = Boolean(expandedAnchors[msg.id]);
+      const summarySource = msg.metadata?.summarySource as string | undefined;
+      const trigger = msg.metadata?.trigger as string | undefined;
+      const anchorTitle = isRotationAnchor
+        ? 'PMO 换班交接备忘录'
+        : trigger === 'auto'
+          ? '上下文自动锚点压缩'
+          : '上下文锚点压缩';
+      const sourceLabel =
+        summarySource === 'agent'
+          ? 'Agent 摘要'
+          : summarySource === 'fallback'
+            ? '规则兜底'
+            : null;
       return (
         <div key={msg.id} className="flex flex-col items-center py-0.5">
           <div className="flex w-full max-w-md items-center justify-center gap-3">
@@ -715,8 +787,17 @@ export const ChatWorkspace: React.FC = () => {
               onClick={() => setExpandedAnchors((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
               className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
             >
-              <RotateCw className="h-3 w-3 opacity-75" strokeWidth={1.75} />
-              <span>PMO 换班锚点交接</span>
+              {isRotationAnchor ? (
+                <RotateCw className="h-3 w-3 opacity-75" strokeWidth={1.75} />
+              ) : (
+                <Minimize2 className="h-3 w-3 opacity-75" strokeWidth={1.75} />
+              )}
+              <span>{anchorTitle}</span>
+              {sourceLabel && (
+                <span className="rounded-full bg-[var(--cw-card-soft)] px-1.5 py-0.2 text-[9.5px] text-[var(--cw-text-muted)]">
+                  {sourceLabel}
+                </span>
+              )}
               {open ? (
                 <ChevronDown className="h-3 w-3 opacity-70" />
               ) : (
@@ -734,56 +815,79 @@ export const ChatWorkspace: React.FC = () => {
       );
     }
 
-    if (msg.metadata?.kind === 'pmo_escalation') {
-      const severity = String(msg.metadata?.severity || 'blocker');
+    if (
+      msg.metadata?.kind === 'pmo_escalation' ||
+      msg.metadata?.kind === 'pmo_side_brief' ||
+      msg.metadata?.kind === 'subagent_visibility_receipt'
+    ) {
+      const kind = String(msg.metadata?.kind || '');
+      const severity = String(msg.metadata?.severity || (kind === 'pmo_escalation' ? 'blocker' : 'info'));
       const goalId = typeof msg.metadata?.goalId === 'string' ? msg.metadata.goalId : '';
       const sourceSessionId =
-        typeof msg.metadata?.sourceSessionId === 'string' ? msg.metadata.sourceSessionId : '';
+        typeof msg.metadata?.sourceSessionId === 'string'
+          ? msg.metadata.sourceSessionId
+          : typeof msg.metadata?.childSessionId === 'string'
+            ? msg.metadata.childSessionId
+            : '';
       const isError = severity === 'error';
-      const { cleanContent } = parseSystemNotice(msg);
+      const isEscalation = kind === 'pmo_escalation';
+      const { cleanContent, tone } = parseSystemNotice(msg);
+      const firstLine = cleanContent
+        .split('\n')[0]
+        .replace(/\*\*/g, '')
+        .replace(/`/g, '')
+        .trim();
+      const isOpen = Boolean(expandedLegacyNotices[msg.id]);
+
       return (
-        <div key={msg.id} className="flex justify-start pl-1">
-          <div
-            className={`w-full max-w-2xl rounded-xl border px-3.5 py-2.5 text-xs ${
-              isError
-                ? 'border-rose-500/20 bg-rose-500/[0.04]'
-                : 'border-[var(--cw-border-strong)] bg-[var(--cw-surface)]'
-            }`}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex min-w-0 items-start gap-2.5">
-                <span
-                  className={`mt-[5px] h-2 w-2 shrink-0 rounded-full ${
-                    isError
-                      ? 'bg-rose-500 ring-[3px] ring-rose-500/18'
-                      : 'bg-amber-500 ring-[3px] ring-amber-500/18'
-                  }`}
-                />
-                <div className="min-w-0 flex-1 leading-relaxed">
-                  <MarkdownContent content={cleanContent} className="text-[12px]" />
-                </div>
-              </div>
-              {(goalId || sourceSessionId) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (goalId) {
-                      void openTaskCabin(goalId);
-                    } else if (sourceSessionId) {
-                      void selectSession(sourceSessionId);
-                    }
-                  }}
-                  className="group inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--cw-border-strong)] bg-[var(--cw-card-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--cw-text)] transition hover:bg-[var(--cw-surface-hover)]"
-                >
-                  <span>进入任务舱</span>
-                  <ChevronRight
-                    className="h-3 w-3 text-[var(--cw-text-muted)] transition-transform duration-150 group-hover:translate-x-0.5"
-                    strokeWidth={2}
-                  />
-                </button>
-              )}
-            </div>
+        <div key={msg.id} className="flex flex-col items-start pl-1">
+          <div className="flex w-full max-w-2xl items-center justify-between gap-2 rounded-xl border border-[var(--cw-border)]/80 bg-[var(--cw-card-soft)]/70 px-3 py-1.5 text-[11.5px] text-[var(--cw-text-muted)]">
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedLegacyNotices((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+              }
+              className="flex min-w-0 flex-1 items-center gap-2 text-left transition hover:text-[var(--cw-text)]"
+            >
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  isError || tone === 'error'
+                    ? 'bg-rose-500'
+                    : isEscalation || tone === 'warning'
+                      ? 'bg-amber-500'
+                      : tone === 'success'
+                        ? 'bg-emerald-500'
+                        : 'bg-[var(--cw-text-faint)]'
+                }`}
+              />
+              <span className="truncate">{firstLine || '专才汇报记录'}</span>
+              <ChevronRight
+                className={`h-3 w-3 shrink-0 opacity-65 transition-transform duration-150 ${
+                  isOpen ? 'rotate-90' : ''
+                }`}
+              />
+            </button>
+            {(goalId || sourceSessionId) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (sourceSessionId) {
+                    void selectSession(sourceSessionId);
+                  } else if (goalId) {
+                    void openTaskCabin(goalId);
+                  }
+                }}
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+              >
+                {sourceSessionId ? '查看子会话' : '任务舱'}
+              </button>
+            )}
           </div>
+          {isOpen && (
+            <div className="mt-1.5 w-full max-w-2xl rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface)] px-3.5 py-2.5 text-xs">
+              <MarkdownContent content={cleanContent} className="text-[12px]" />
+            </div>
+          )}
         </div>
       );
     }
@@ -983,6 +1087,53 @@ export const ChatWorkspace: React.FC = () => {
         );
       })()}
 
+      {/* Above-Composer Queued Messages Bar (Queue + 1-Click Steer) */}
+      {!draftTask && activeSessionId && activeQueuedMessages.length > 0 && (
+        <div className="cw-step-enter relative z-10 mb-2 rounded-2xl border border-[var(--cw-border)] bg-[var(--cw-surface)]/88 px-3.5 py-2.5 backdrop-blur-xl">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--cw-text-muted)]">
+            <span className="font-medium">
+              {isSending
+                ? `待发送队列（${activeQueuedMessages.length} 条 · 本轮结束后自动执行）`
+                : `待发送队列（${activeQueuedMessages.length} 条 · 上轮已停，可手动立即发送或移除）`}
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {activeQueuedMessages.map((qItem, idx) => (
+              <div
+                key={qItem.id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--cw-border)]/70 bg-[var(--cw-card-soft)] px-2.5 py-1.5 text-[12px]"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="shrink-0 rounded-full bg-[var(--cw-surface-strong)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--cw-text-faint)]">
+                    #{idx + 1}
+                  </span>
+                  <span className="truncate text-[var(--cw-text)]">{qItem.content}</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void steerChat(activeSessionId, { queueId: qItem.id })}
+                    title={isSending ? '中止当前轮并立即插队执行' : '立即发送该指令'}
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-500 transition hover:bg-amber-500/25"
+                  >
+                    <Zap className="h-3 w-3" />
+                    <span>{isSending ? '立即插队' : '立即发送'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void removeQueuedChat(activeSessionId, qItem.id)}
+                    title="从队列移除"
+                    className="rounded-full p-1 text-[var(--cw-text-faint)] transition hover:bg-rose-500/15 hover:text-rose-400"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Above-Composer Active /loop Scheduler Capsule */}
       {!draftTask &&
         activeSessionId &&
@@ -1163,28 +1314,39 @@ export const ChatWorkspace: React.FC = () => {
           <div className="max-h-60 overflow-y-auto">
             {filteredMentionRoles.map((r, idx) => {
               const eng = engineMap.get(r.primaryEngineId);
+              const vendor = resolveEngineVendor({
+                id: eng?.id || r.primaryEngineId,
+                type: eng?.type,
+                name: eng?.name,
+                baseUrl: eng?.envVars?.COVE_API_BASE_URL || eng?.binaryPath,
+              });
               return (
                 <button
                   key={r.id}
                   type="button"
                   onClick={() => insertMention(r)}
-                  className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition ${
+                  className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs transition ${
                     idx === mentionIndex
                       ? 'bg-[var(--cw-surface-hover)]'
                       : 'hover:bg-[var(--cw-surface-hover)]'
                   }`}
                 >
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
                     <MascotAvatar avatarKey={r.avatarKey} accentColor={r.accentColor} size={20} />
-                    <span className="font-medium text-[var(--cw-text)]">{r.name}</span>
+                    <span className="truncate font-medium text-[var(--cw-text)]">{r.name}</span>
                     {r.permission === 'read_only' && (
-                      <span className="rounded-full bg-[var(--cw-surface-hover)] px-1.5 text-[10px] text-[var(--cw-text-faint)]">
+                      <span className="shrink-0 rounded-full bg-[var(--cw-surface-hover)] px-1.5 text-[10px] text-[var(--cw-text-faint)]">
                         只读
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] text-[var(--cw-text-faint)]">
-                    {r.primaryModel} · {eng?.name || r.primaryEngineId}
+                  <span className="inline-flex min-w-0 shrink-0 items-center gap-1.5 text-[11px] text-[var(--cw-text-faint)]">
+                    <EngineBrandIcon vendor={vendor} size={12} />
+                    <span className="font-mono text-[10.5px] text-[var(--cw-text-muted)]">
+                      {r.primaryModel}
+                    </span>
+                    <span>·</span>
+                    <span>{eng?.name || r.primaryEngineId}</span>
                   </span>
                 </button>
               );
@@ -1374,9 +1536,11 @@ export const ChatWorkspace: React.FC = () => {
             placeholder={
               isReadOnlyShift
                 ? '已归档只读班次，请切换到当班 PMO 继续…'
-                : draftTask
-                  ? '描述任务目标，@后端大师 / @点子王 协同…'
-                  : '输入需求，@Genie 协同或 /skill 调用…'
+                : isSending && !draftTask
+                  ? '运行中：输入新指令按 Enter 排队，或点闪电立即插队…'
+                  : draftTask
+                    ? '描述任务目标，@后端大师 / @点子王 协同…'
+                    : '输入需求，@Genie 协同或 /skill 调用…'
             }
             className="max-h-40 min-h-[42px] w-full resize-none bg-transparent text-[13.5px] leading-relaxed outline-none placeholder:text-[var(--cw-text-faint)] disabled:opacity-50"
           />
@@ -1413,7 +1577,7 @@ export const ChatWorkspace: React.FC = () => {
               <span
                 title={
                   isTaskOverviewLead
-                    ? '当前为任务 Lead 对话，角色与看板负责人同步；如需其他 Genie 请 @提及或派生 Subagent'
+                    ? '当前为独立任务对话，角色与看板负责人同步；如需其他 Genie 请 @提及或派生 Subagent'
                     : '当前为专属 Genie / Subagent 子对话，角色已锁定'
                 }
                 className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cw-surface-hover)] px-2.5 py-1 text-[11px] font-medium text-[var(--cw-text)]"
@@ -1428,11 +1592,6 @@ export const ChatWorkspace: React.FC = () => {
                     session?.title.split(' · ')[0]?.trim() ||
                     activeRole.name}
                 </span>
-                {isTaskOverviewLead && (
-                  <span className="rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-violet-400">
-                    Lead
-                  </span>
-                )}
                 {isTaskGenieSub && !roleMap.get(selectedRoleId) && (
                   <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-amber-400">
                     临时专才
@@ -1444,22 +1603,47 @@ export const ChatWorkspace: React.FC = () => {
                 size="sm"
                 variant="ghost"
                 placement="top"
-                menuMinWidth={190}
+                menuMinWidth={272}
                 value={selectedRoleId}
                 onChange={(val) => {
                   setSelectedRoleId(val);
                   setModelOverride('');
                   setEffortOverride('');
                 }}
-                options={roles.map((r) => ({
-                  value: r.id,
-                  label: r.name,
-                  subLabel: r.title,
-                  icon: (
-                    <MascotAvatar avatarKey={r.avatarKey} accentColor={r.accentColor} size={16} />
-                  ),
-                  badge: r.permission === 'read_only' ? '只读' : undefined,
-                }))}
+                options={roles.map((r) => {
+                  const eng = engineMap.get(r.primaryEngineId);
+                  const vendor = resolveEngineVendor({
+                    id: eng?.id || r.primaryEngineId,
+                    type: eng?.type,
+                    name: eng?.name,
+                    baseUrl: eng?.envVars?.COVE_API_BASE_URL || eng?.binaryPath,
+                  });
+                  const engineLabel = eng?.name || r.primaryEngineId;
+                  return {
+                    value: r.id,
+                    label: r.name,
+                    hint: r.title,
+                    subLabel: (
+                      <span
+                        title={`${r.primaryModel} · ${engineLabel}${r.primaryEffort ? ` (${r.primaryEffort})` : ''}`}
+                        className="inline-flex max-w-full items-center gap-1"
+                      >
+                        <EngineBrandIcon vendor={vendor} size={11} className="shrink-0" />
+                        <span className="truncate font-mono text-[10px] text-[var(--cw-text-muted)]">
+                          {r.primaryModel}
+                        </span>
+                        <span className="shrink-0 text-[var(--cw-text-faint)]">·</span>
+                        <span className="truncate text-[10px] text-[var(--cw-text-faint)]">
+                          {engineLabel}
+                        </span>
+                      </span>
+                    ),
+                    icon: (
+                      <MascotAvatar avatarKey={r.avatarKey} accentColor={r.accentColor} size={16} />
+                    ),
+                    badge: r.permission === 'read_only' ? '只读' : undefined,
+                  };
+                })}
               />
             )}
 
@@ -1467,16 +1651,32 @@ export const ChatWorkspace: React.FC = () => {
               size="sm"
               variant="ghost"
               placement="top"
-              menuMinWidth={160}
+              menuMinWidth={200}
               value={modelOverride || activeRole?.primaryModel || ''}
               onChange={(val) => setModelOverride(val)}
-              options={(activeEngine?.availableModels.length
-                ? activeEngine.availableModels
-                : [activeRole?.primaryModel || 'default']
-              ).map((m) => ({
-                value: m,
-                label: m,
-              }))}
+              options={(() => {
+                const current = modelOverride || activeRole?.primaryModel || '';
+                const base = activeEngine?.availableModels.length
+                  ? activeEngine.availableModels
+                  : [current || 'default'];
+                const merged = current && !base.includes(current) ? [current, ...base] : base;
+                const activeVendor = activeRole
+                  ? resolveEngineVendor({
+                      id: activeEngine?.id || activeRole.primaryEngineId,
+                      type: activeEngine?.type,
+                      name: activeEngine?.name,
+                      baseUrl: activeEngine?.envVars?.COVE_API_BASE_URL || activeEngine?.binaryPath,
+                    })
+                  : 'cli';
+                const engineGroup = activeEngine?.name || activeRole?.primaryEngineId;
+                return merged.map((m) => ({
+                  value: m,
+                  label: m,
+                  group: engineGroup,
+                  icon: <EngineBrandIcon vendor={activeVendor} size={12} />,
+                  badge: m === activeRole?.primaryModel ? '默认' : undefined,
+                }));
+              })()}
             />
 
             {streaming && (
@@ -1518,13 +1718,17 @@ export const ChatWorkspace: React.FC = () => {
                     placement="top"
                     value={effortOverride || activeRole?.primaryEffort || 'high'}
                     onChange={(val) => setEffortOverride(val)}
-                    options={(activeEngine?.availableEfforts.length
-                      ? activeEngine.availableEfforts
-                      : ['low', 'medium', 'high', 'xhigh']
-                    ).map((ef) => ({
-                      value: ef,
-                      label: ef,
-                    }))}
+                    options={(() => {
+                      const current = effortOverride || activeRole?.primaryEffort || 'high';
+                      const base = activeEngine?.availableEfforts.length
+                        ? activeEngine.availableEfforts
+                        : ['low', 'medium', 'high', 'xhigh'];
+                      const merged = current && !base.includes(current) ? [current, ...base] : base;
+                      return merged.map((ef) => ({
+                        value: ef,
+                        label: ef,
+                      }));
+                    })()}
                   />
                 </div>
                 <div>
@@ -1547,14 +1751,40 @@ export const ChatWorkspace: React.FC = () => {
             )}
 
             {isSending ? (
-              <button
-                type="button"
-                onClick={() => activeSessionId && void cancelSession(activeSessionId)}
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-rose-500 text-white transition hover:bg-rose-400"
-                title="停止"
-              >
-                <Square className="h-3 w-3 fill-current" />
-              </button>
+              <div className="flex items-center gap-1">
+                {!draftTask && (input.trim() || attachments.length > 0) && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={uploadingFiles || isReadOnlyShift}
+                      onClick={() => void handleSend('steer')}
+                      className="flex h-7 items-center gap-1 rounded-full bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-500 transition hover:bg-amber-500/25 disabled:opacity-30"
+                      title="中止当前轮并立即插队发送"
+                    >
+                      <Zap className="h-3 w-3" />
+                      <span>插队</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploadingFiles || isReadOnlyShift}
+                      onClick={() => void handleSend('default')}
+                      className="flex h-7 items-center gap-1 rounded-full bg-[var(--cw-text)] px-2.5 text-[11px] font-medium text-[var(--cw-bg)] transition hover:opacity-90 disabled:opacity-30"
+                      title="加入待发送队列 (Enter)"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                      <span>排队</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => activeSessionId && void cancelSession(activeSessionId)}
+                  className="flex h-7 w-7 items-center justify-center rounded-full bg-rose-500 text-white transition hover:bg-rose-400"
+                  title="停止"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -1573,10 +1803,11 @@ export const ChatWorkspace: React.FC = () => {
   );
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col">
+    <div className="relative flex h-full min-w-0 flex-1 flex-col">
       {/* Main Content Area: Centered Hero OR Conversation Stream */}
       {isCenteredHero ? (
-        <div className="flex flex-1 flex-col items-center justify-center px-6 pb-12">
+        <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-8 pb-12">
+          <div className="my-auto flex w-full flex-col items-center">
           {/* Collapsible Handoff Anchor Chips on fresh rotated PMO */}
           {messages.length > 0 && (
             <div className="mb-6 w-full max-w-2xl space-y-2">
@@ -1709,6 +1940,7 @@ export const ChatWorkspace: React.FC = () => {
               </button>
             </div>
           )}
+          </div>
         </div>
       ) : (
         <>
@@ -1717,7 +1949,7 @@ export const ChatWorkspace: React.FC = () => {
             <div
               ref={scrollContainerRef}
               onScroll={handleMessageScroll}
-              className="flex-1 overflow-y-auto px-6 py-4"
+              className="flex-1 overflow-y-auto px-6 pt-4 pb-16"
             >
               <div className="mx-auto max-w-3xl space-y-5">
               {messages.map((msg) => {
@@ -1777,9 +2009,22 @@ export const ChatWorkspace: React.FC = () => {
                 const trace = msg.collapsedTrace;
                 const isTraceOpen = Boolean(expandedTraces[msg.id]);
                 const degradedNotice = msg.metadata?.degradedNotice as string | undefined;
+                const consumedReports = Array.isArray(msg.metadata?.consumedReports)
+                  ? (msg.metadata.consumedReports as ConsumedReportRef[])
+                  : [];
+                const isConsumedOpen = Boolean(expandedConsumedReports[msg.id]);
+                const isHighlighted = highlightedMessageId === msg.id;
 
                 return (
-                  <div key={msg.id} className="space-y-2">
+                  <div
+                    key={msg.id}
+                    data-message-id={msg.id}
+                    className={`space-y-2 transition-all duration-300 ${
+                      isHighlighted
+                        ? '-mx-2 rounded-2xl bg-blue-500/[0.06] p-2 ring-2 ring-blue-500/40'
+                        : ''
+                    }`}
+                  >
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       {msgRole && (
                         <span className="inline-flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
@@ -1875,6 +2120,81 @@ export const ChatWorkspace: React.FC = () => {
                             </div>
                           </div>
                         </div>
+                      </div>
+                    )}
+
+                    {consumedReports.length > 0 && (
+                      <div className="pl-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedConsumedReports((prev) => ({
+                              ...prev,
+                              [msg.id]: !prev[msg.id],
+                            }))
+                          }
+                          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--cw-border)] bg-[var(--cw-card-soft)] px-2.5 py-0.5 text-[11px] text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                        >
+                          <Inbox className="h-3 w-3 shrink-0 text-emerald-500/80" />
+                          <span className="truncate">
+                            已吸收 {consumedReports.length} 条专才汇报：
+                            {consumedReports
+                              .slice(0, 3)
+                              .map((r) => r.roleName)
+                              .join('、')}
+                            {consumedReports.length > 3 ? '…' : ''}
+                          </span>
+                          <ChevronRight
+                            className={`h-3 w-3 shrink-0 transition-transform duration-150 ${
+                              isConsumedOpen ? 'rotate-90' : ''
+                            }`}
+                          />
+                        </button>
+                        {isConsumedOpen && (
+                          <div className="mt-1.5 max-w-2xl space-y-1.5 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-card-soft)]/75 p-2.5 text-[11.5px]">
+                            {consumedReports.map((rep) => (
+                              <div
+                                key={rep.id}
+                                className="flex items-start justify-between gap-2 rounded-lg bg-[var(--cw-surface)]/80 px-2.5 py-1.5"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-medium text-[var(--cw-text)]">
+                                      {rep.roleName}
+                                    </span>
+                                    <span className="rounded-full bg-[var(--cw-card-soft)] px-1.5 py-0.2 text-[9.5px] text-[var(--cw-text-faint)]">
+                                      {rep.kind === 'blocker'
+                                        ? '阻断'
+                                        : rep.kind === 'error'
+                                          ? '失败'
+                                          : rep.kind === 'completion'
+                                            ? '已完成'
+                                            : '同步'}
+                                    </span>
+                                  </div>
+                                  <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--cw-text-muted)]">
+                                    {rep.summary}
+                                  </div>
+                                </div>
+                                {(rep.sourceSessionId || rep.goalId) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (rep.sourceSessionId) {
+                                        void selectSession(rep.sourceSessionId);
+                                      } else if (rep.goalId) {
+                                        void openTaskCabin(rep.goalId);
+                                      }
+                                    }}
+                                    className="shrink-0 rounded-md border border-[var(--cw-border)] px-2 py-0.5 text-[10.5px] text-[var(--cw-text-muted)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+                                  >
+                                    {rep.sourceSessionId ? '子会话' : '任务舱'}
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
 

@@ -6,9 +6,12 @@ import type { EngineConfig } from '@coveworker/shared';
 
 export interface SandboxProfileOptions {
   allowedWriteDirs: string[];
+  allowedReadDirs?: string[];
   allowedWriteLiterals?: string[];
+  allowedWriteRegexes?: string[];
   extraDeniedReadPaths?: string[];
   allowUserKeychain?: boolean;
+  readOnly?: boolean;
 }
 
 // A not-yet-created path may still have a symlinked parent, e.g. /var/folders.
@@ -33,6 +36,10 @@ function resolveVariants(paths: string[]): string[] {
   return [...variants];
 }
 
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function subpaths(paths: string[]): string[] {
   return resolveVariants(paths).map((p) => `  (subpath ${JSON.stringify(p)})`);
 }
@@ -41,33 +48,60 @@ function literals(paths: string[]): string[] {
   return resolveVariants(paths).map((p) => `  (literal ${JSON.stringify(p)})`);
 }
 
+function regexRules(patterns: string[]): string[] {
+  return patterns.map((p) => `  (regex #${JSON.stringify(p)})`);
+}
+
 export function generateMacOsSeatbeltProfile(options: SandboxProfileOptions): string {
   // Leave SecurityServer and system roots readable for TLS; allow user Keychain only when OAuth CLI requires it.
   const denied = [
-    '~/.ssh', '~/.aws', '~/.gnupg', '~/.coveworker', '~/.config/gcloud',
+    '~/.ssh',
+    '~/.aws',
+    '~/.gnupg',
+    '~/.coveworker',
+    '~/.config/gcloud',
+    '~/.npmrc',
+    '~/.netrc',
+    '~/.kube',
+    '~/.docker',
+    '~/.git-credentials',
     ...(options.allowUserKeychain ? [] : ['~/Library/Keychains']),
     ...(options.extraDeniedReadPaths ?? []),
   ];
+  const readableOverrides = options.allowedReadDirs ?? [];
   const writable = [
     ...options.allowedWriteDirs,
-    '/tmp', '/private/tmp', '/private/var/folders', '/var/folders',
-    '/dev/null', '/dev/tty', '/dev/ptmx',
+    '/tmp',
+    '/private/tmp',
+    '/private/var/folders',
+    '/var/folders',
+    '/dev/null',
+    '/dev/tty',
+    '/dev/ptmx',
   ];
   const writableLiterals = options.allowedWriteLiterals ?? [];
+  const writableRegexes = options.allowedWriteRegexes ?? [];
 
-  return [
+  const lines = [
     '(version 1)',
     '(allow default)',
     '(deny file-read*',
     ...subpaths(denied),
     ')',
+  ];
+  if (readableOverrides.length > 0) {
+    lines.push('(allow file-read*', ...subpaths(readableOverrides), ')');
+  }
+  lines.push(
     '(deny file-write*)',
     '(allow file-write*',
     ...subpaths(writable),
     ...literals(writableLiterals),
+    ...regexRules(writableRegexes),
     ')',
-    '',
-  ].join('\n');
+    ''
+  );
+  return lines.join('\n');
 }
 
 export function writeTempSandboxProfile(
@@ -96,7 +130,7 @@ export interface EngineSandboxAssessment {
   reason?: string;
 }
 
-/** Assess friend sharing. Allows both API-key profiles and native OAuth CLIs inside Seatbelt filesystem isolation. */
+/** Assess friend sharing. Explicitly allowlists verified CLIs and discloses platform/OAuth boundaries honestly. */
 export function assessEngineSandboxCompatibility(engine: EngineConfig): EngineSandboxAssessment {
   if (engine.id === 'mock') return { sandboxSupported: true, authMode: 'mock' };
   const env = engine.envVars;
@@ -104,23 +138,35 @@ export function assessEngineSandboxCompatibility(engine: EngineConfig): EngineSa
     env?.ANTHROPIC_AUTH_TOKEN || env?.ANTHROPIC_API_KEY || env?.OPENAI_API_KEY ||
     env?.GEMINI_API_KEY || env?.COVE_API_KEY_SET === '1'
   ) {
-    return { sandboxSupported: true, authMode: 'api_key' };
+    return {
+      sandboxSupported: true,
+      authMode: 'api_key',
+      ...(process.platform !== 'darwin'
+        ? { reason: '当前平台无 OS 级文件沙箱，仅启用 API Key 本地代理与配额护栏' }
+        : {}),
+    };
   }
 
   switch (engine.type) {
     case 'claude':
     case 'codex':
     case 'gemini':
-    case 'generic':
       return {
         sandboxSupported: true,
         authMode: 'oauth_or_config_file',
-        ...(process.platform === 'darwin' && (engine.type === 'claude' || engine.type === 'gemini')
-          ? {
-              reason:
-                '好友模式下仍隔离 .ssh/.aws/.gnupg 与磁盘写入，仅放行本机 OAuth 登录态（Keychain）供 CLI 鉴权',
-            }
-          : {}),
+        reason:
+          process.platform === 'darwin'
+            ? 'macOS 启用工作区写隔离与敏感凭证目录拦截；OAuth 模式需放行本机登录态，仅建议熟人好友使用'
+            : '当前平台无 OS 级文件沙箱，仅启用配额护栏与只读旁观，仅建议熟人好友使用',
+      };
+    case 'generic':
+      if (process.env.COVE_ALLOW_GENERIC_FRIEND === '1') {
+        return { sandboxSupported: true, authMode: 'oauth_or_config_file' };
+      }
+      return {
+        sandboxSupported: false,
+        authMode: 'unknown',
+        reason: '自定义 Generic CLI 未经凭证隔离验证（如可能注入本地 Cookie），仅限「我的设备」模式共享',
       };
     default:
       return { sandboxSupported: false, authMode: 'unknown' };
@@ -129,7 +175,10 @@ export function assessEngineSandboxCompatibility(engine: EngineConfig): EngineSa
 
 export function getEngineSandboxRuntimeOptions(
   engine: EngineConfig
-): Pick<SandboxProfileOptions, 'allowedWriteDirs' | 'allowedWriteLiterals' | 'allowUserKeychain'> {
+): Pick<
+  SandboxProfileOptions,
+  'allowedWriteDirs' | 'allowedWriteLiterals' | 'allowedWriteRegexes' | 'allowUserKeychain'
+> {
   const assess = assessEngineSandboxCompatibility(engine);
   const env = engine.envVars ?? {};
 
@@ -139,14 +188,20 @@ export function getEngineSandboxRuntimeOptions(
       allowUserKeychain: false,
       allowedWriteDirs: profileDirs,
       allowedWriteLiterals: [],
+      allowedWriteRegexes: [],
     };
   }
 
   if (engine.type === 'claude') {
+    const homeVariants = resolveVariants([os.homedir()]);
+    const claudeJsonRegexes = homeVariants.map(
+      (h) => `^${escapeRegexLiteral(h)}/\\.claude\\.json(\\.tmp\\.[^/]+|\\.backup)?$`
+    );
     return {
       allowUserKeychain: true,
       allowedWriteDirs: ['~/.claude'],
-      allowedWriteLiterals: ['~/.claude.json', '~/.claude.json.backup'],
+      allowedWriteLiterals: [],
+      allowedWriteRegexes: claudeJsonRegexes,
     };
   }
 
@@ -155,6 +210,7 @@ export function getEngineSandboxRuntimeOptions(
       allowUserKeychain: true,
       allowedWriteDirs: ['~/.gemini', '~/.config/gemini', '~/.config/antigravity'],
       allowedWriteLiterals: [],
+      allowedWriteRegexes: [],
     };
   }
 
@@ -163,6 +219,7 @@ export function getEngineSandboxRuntimeOptions(
       allowUserKeychain: true,
       allowedWriteDirs: ['~/.codex'],
       allowedWriteLiterals: [],
+      allowedWriteRegexes: [],
     };
   }
 
@@ -170,5 +227,6 @@ export function getEngineSandboxRuntimeOptions(
     allowUserKeychain: false,
     allowedWriteDirs: [],
     allowedWriteLiterals: [],
+    allowedWriteRegexes: [],
   };
 }

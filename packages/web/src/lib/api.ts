@@ -10,11 +10,13 @@ import type {
   DeliveryRun,
   EngineConfig,
   Goal,
+  GoalCommsGraph,
   GoalDependency,
   GoalDependencyKind,
   GoalTrack,
   Idea,
   LoopJob,
+  MemoryDomain,
   NodeIdentityInfo,
   PairingTicketInfo,
   PairingTicketKind,
@@ -25,10 +27,12 @@ import type {
   PmoIncidentStatus,
   Project,
   ProjectBoardSnapshot,
+  ProjectDomainMemory,
   ProjectMemberInfo,
   ProjectMemberRole,
   ProjectRuleFile,
   QuestionPromptCard,
+  QueuedChatMessage,
   QuotaWindowSummary,
   RelayConfig,
   RelayRuntimeStatus,
@@ -38,6 +42,7 @@ import type {
   RemoteTrustTier,
   Role,
   Session,
+  SessionReport,
   SkillDescriptor,
   SkillTier,
   TaskRun,
@@ -259,6 +264,8 @@ export const api = {
       `/api/goals/${goalId}/handoff-next`,
       { method: 'POST' }
     ),
+  getGoalComms: (goalId: string) =>
+    request<GoalCommsGraph>(`/api/goals/${goalId}/comms`),
   getTaskCapsule: (goalId: string) =>
     request<{
       goalId: string;
@@ -269,6 +276,30 @@ export const api = {
       verifiedCommands: string[];
       updatedAt: number;
     }>(`/api/goals/${goalId}/capsule`),
+
+  getDomainMemories: (projectId: string) =>
+    request<{ projectId: string; memories: ProjectDomainMemory[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/domain-memories`
+    ),
+  upsertDomainMemory: (
+    projectId: string,
+    domain: MemoryDomain,
+    body: {
+      architecture?: string;
+      keyFiles?: string[];
+      verifiedCommands?: string[];
+      pitfalls?: string[];
+    }
+  ) =>
+    request<ProjectDomainMemory>(
+      `/api/projects/${encodeURIComponent(projectId)}/domain-memories/${encodeURIComponent(domain)}`,
+      { method: 'PUT', body: JSON.stringify(body) }
+    ),
+  deleteDomainMemory: (projectId: string, domain: MemoryDomain) =>
+    request<{ ok: boolean; deleted: boolean; domain: MemoryDomain }>(
+      `/api/projects/${encodeURIComponent(projectId)}/domain-memories/${encodeURIComponent(domain)}`,
+      { method: 'DELETE' }
+    ),
 
   createIdea: (projectId: string, content: string) =>
     request<Idea>('/api/ideas', {
@@ -307,10 +338,12 @@ export const api = {
     goalId?: string | null;
   }) => request<Session>('/api/sessions', { method: 'POST', body: JSON.stringify(body) }),
   rotatePrimaryPmo: (projectId: string) =>
-    request<{ previous: Session | null; current: Session; handoffSummary: string }>(
-      `/api/projects/${projectId}/pmo/rotate`,
-      { method: 'POST' }
-    ),
+    request<{
+      previous: Session | null;
+      current: Session;
+      handoffSummary: string;
+      summarySource?: 'agent' | 'fallback';
+    }>(`/api/projects/${projectId}/pmo/rotate`, { method: 'POST' }),
   launchTask: (
     projectId: string,
     body: {
@@ -371,7 +404,9 @@ export const api = {
     request<
       | {
           accepted: true;
+          queued?: boolean;
           sessionId: string;
+          item?: QueuedChatMessage;
         }
       | {
           userMessage: ChatMessage;
@@ -382,11 +417,62 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  compactSession: (sessionId: string) =>
-    request<{ session: Session; summaryMessageId: string }>(
-      `/api/sessions/${sessionId}/compact`,
-      { method: 'POST' }
+  getSessionQueue: (sessionId: string) =>
+    request<{ items: QueuedChatMessage[] }>(`/api/sessions/${sessionId}/queue`),
+  getSessionReports: (sessionId: string, limit = 50) =>
+    request<{ sessionId: string; reports: SessionReport[]; unreadCount: number }>(
+      `/api/sessions/${sessionId}/reports?limit=${limit}`
     ),
+  enqueueChat: (
+    sessionId: string,
+    body: {
+      content: string;
+      roleId?: string;
+      modelOverride?: string;
+      effortOverride?: string;
+      permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
+      goalId?: string;
+      attachments?: ChatAttachment[];
+    }
+  ) =>
+    request<{ queued: true; item: QueuedChatMessage; items: QueuedChatMessage[] }>(
+      `/api/sessions/${sessionId}/queue`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  removeQueuedChat: (sessionId: string, queueId: string) =>
+    request<{ ok: boolean; items: QueuedChatMessage[] }>(
+      `/api/sessions/${sessionId}/queue/${encodeURIComponent(queueId)}`,
+      { method: 'DELETE' }
+    ),
+  steerChat: (
+    sessionId: string,
+    body: {
+      queueId?: string;
+      content?: string;
+      roleId?: string;
+      modelOverride?: string;
+      effortOverride?: string;
+      permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
+      goalId?: string;
+      attachments?: ChatAttachment[];
+    }
+  ) =>
+    request<{ steered: true; sessionId: string; cancelledActiveRuns: number }>(
+      `/api/sessions/${sessionId}/steer`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  compactSession: (sessionId: string) =>
+    request<{
+      session: Session;
+      summaryMessageId: string;
+      summarySource?: 'agent' | 'fallback';
+    }>(`/api/sessions/${sessionId}/compact`, { method: 'POST' }),
   cancelSession: (sessionId: string) =>
     request<{ ok: boolean; cancelled: number }>(`/api/sessions/${sessionId}/cancel`, {
       method: 'POST',
@@ -476,6 +562,15 @@ export const api = {
 
   getEngines: () => request<EngineConfig[]>('/api/engines'),
   checkEngines: () => request<EngineConfig[]>('/api/engines/check', { method: 'POST' }),
+  refreshEngineModels: (engineId: string) =>
+    request<{
+      engine: EngineConfig;
+      engines: EngineConfig[];
+      addedModels: string[];
+      removedModels: string[];
+    }>(`/api/engines/${encodeURIComponent(engineId)}/refresh-models`, {
+      method: 'POST',
+    }),
   createEngine: (body: Partial<EngineConfig> & { id: string; name: string; binaryPath: string }) =>
     request<EngineConfig>('/api/engines', { method: 'POST', body: JSON.stringify(body) }),
   updateEngine: (engineId: string, body: Partial<EngineConfig>) =>

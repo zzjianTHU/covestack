@@ -7,11 +7,20 @@ import type {
   WorkerNodeInfo,
 } from '@coveworker/shared';
 
+export interface WriteLeaseContext {
+  key: string;
+  holderRunId: string;
+  fencingToken: number;
+  signal: AbortSignal;
+}
+
 export interface WorkerTaskSpec {
   runId: string;
   sessionId: string;
   projectId: string;
   goalId?: string | null;
+  worktreeId?: string | null;
+  writeLease?: WriteLeaseContext | null;
   roleId: string;
   roleSlug: string;
   engine: EngineConfig;

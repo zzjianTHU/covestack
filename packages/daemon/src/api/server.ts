@@ -18,6 +18,7 @@ import {
   AnswerQuestionCardSchema,
   ApplyAppUpdateSchema,
   AutoConnectCliApiSchema,
+  type ChatAttachment,
   ChatRequestSchema,
   ClearGoalsSchema,
   CreateDecisionSchema,
@@ -51,6 +52,8 @@ import {
   UpdateRoleSchema,
   UpdateSessionSchema,
   UpdateSkillPolicySchema,
+  MemoryDomainSchema,
+  UpdateDomainMemorySchema,
   UpdateTaskCapsuleSchema,
   UploadFileSchema,
   type ProjectBoardSnapshot,
@@ -64,7 +67,12 @@ import {
   sanitizeEngineForClient,
   sanitizeEnginesForClient,
 } from '../adapters/api-to-cli.js';
-import { checkAllEngines, getEngineById, listEngines } from '../adapters/registry.js';
+import {
+  checkAllEngines,
+  getEngineById,
+  listEngines,
+  refreshEngineModels,
+} from '../adapters/registry.js';
 import { RemoteChannelManager } from '../channels/manager.js';
 import { buildEnrichedEnv, type DaemonPaths } from '../config.js';
 import {
@@ -106,6 +114,13 @@ import { createCoveMcpServer } from '../mcp/tools.js';
 import { exportProjectBoardMarkdown } from '../orchestrator/board-export.js';
 import { ContextManager } from '../orchestrator/context.js';
 import { createDecisionRecord, resolveDecisionRecord } from '../orchestrator/decisions.js';
+import {
+  deleteProjectDomainMemory,
+  getProjectDomainMemory,
+  listProjectDomainMemories,
+  upsertProjectDomainMemory,
+} from '../orchestrator/domainMemory.js';
+import { buildGoalCommsGraph } from '../orchestrator/goalComms.js';
 import {
   createGoalDependency,
   deleteGoalDependency,
@@ -362,14 +377,30 @@ export function createDaemonRuntime(options: {
     return authorize(db, actor, projectId, 'observer').allowed;
   };
 
+  const pendingToolApprovals = new Map<string, (decision: { status: string; resolvedOptionId?: string | null }) => void>();
+  const notifyPendingToolApproval = (decision: { id: string; status: string; resolvedOptionId?: string | null }) => {
+    const resolver = pendingToolApprovals.get(decision.id);
+    if (resolver) {
+      pendingToolApprovals.delete(decision.id);
+      resolver(decision);
+    }
+  };
+
   const broadcast = (event: ServerWsEvent) => {
-    const raw = JSON.stringify(event);
+    const safeEvent: ServerWsEvent =
+      event.type === 'engine:health'
+        ? {
+            type: 'engine:health',
+            payload: { engines: sanitizeEnginesForClient(event.payload.engines) },
+          }
+        : event;
+    const raw = JSON.stringify(safeEvent);
     for (const client of wss.clients) {
-      if (client.readyState === WebSocket.OPEN && canSocketReceive(client, event)) {
+      if (client.readyState === WebSocket.OPEN && canSocketReceive(client, safeEvent)) {
         client.send(raw);
       }
     }
-    relayBridge?.publishServerEvent(event);
+    relayBridge?.publishServerEvent(safeEvent);
   };
 
   const pairingManager = new PairingManager(
@@ -818,6 +849,7 @@ export function createDaemonRuntime(options: {
           .all(req.params.id) as Record<string, unknown>[]
       ).map(mapTaskRunRow),
       openIncidents: pmo.listOpenIncidents(req.params.id),
+      unreadReportCounts: pmo.getUnreadReportCountsByProject(req.params.id),
     };
     res.json(snapshot);
   });
@@ -1144,6 +1176,62 @@ export function createDaemonRuntime(options: {
     res.json({ ok: true, id: removed.id });
   });
 
+  app.get('/api/projects/:id/domain-memories', (req, res) => {
+    const projectId = String(req.params.id);
+    const exists = db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
+    if (!exists) return res.status(404).json({ error: 'Project not found' });
+    const domainParam = req.query.domain ? String(req.query.domain) : '';
+    if (domainParam) {
+      const parsedDomain = MemoryDomainSchema.safeParse(domainParam);
+      if (!parsedDomain.success) return sendZodError(res, parsedDomain.error);
+      const mem = getProjectDomainMemory(db, projectId, parsedDomain.data);
+      return res.json(
+        mem || {
+          projectId,
+          domain: parsedDomain.data,
+          architecture: '',
+          keyFiles: [],
+          verifiedCommands: [],
+          pitfalls: [],
+          updatedBySessionId: null,
+          updatedByRole: null,
+          updatedAt: 0,
+        }
+      );
+    }
+    res.json({ projectId, memories: listProjectDomainMemories(db, projectId) });
+  });
+
+  app.put('/api/projects/:id/domain-memories/:domain', (req, res) => {
+    const projectId = String(req.params.id);
+    const exists = db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
+    if (!exists) return res.status(404).json({ error: 'Project not found' });
+    const parsedDomain = MemoryDomainSchema.safeParse(req.params.domain);
+    if (!parsedDomain.success) return sendZodError(res, parsedDomain.error);
+    const parsedBody = UpdateDomainMemorySchema.safeParse(req.body);
+    if (!parsedBody.success) return sendZodError(res, parsedBody.error);
+    const updated = upsertProjectDomainMemory(db, projectId, parsedDomain.data, parsedBody.data);
+    broadcast({ type: 'board:updated', payload: { projectId } });
+    res.json(updated);
+  });
+
+  app.delete('/api/projects/:id/domain-memories/:domain', (req, res) => {
+    const projectId = String(req.params.id);
+    const exists = db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
+    if (!exists) return res.status(404).json({ error: 'Project not found' });
+    const parsedDomain = MemoryDomainSchema.safeParse(req.params.domain);
+    if (!parsedDomain.success) return sendZodError(res, parsedDomain.error);
+    const deleted = deleteProjectDomainMemory(db, projectId, parsedDomain.data);
+    broadcast({ type: 'board:updated', payload: { projectId } });
+    res.json({ ok: true, deleted, domain: parsedDomain.data });
+  });
+
+  app.get('/api/goals/:id/comms', (req, res) => {
+    const graph = buildGoalCommsGraph(db, req.params.id);
+    if (!graph) return res.status(404).json({ error: 'Goal not found' });
+    res.json(graph);
+  });
+
   app.get('/api/goals/:id/capsule', (req, res) => {
     const row = db
       .prepare('SELECT id, project_id FROM goals WHERE id = ?')
@@ -1364,6 +1452,7 @@ export function createDaemonRuntime(options: {
     if (!parsed.success) return sendZodError(res, parsed.error);
     const decision = resolveDecisionRecord(db, broadcast, req.params.id, parsed.data);
     if (!decision) return res.status(404).json({ error: 'Decision not found' });
+    notifyPendingToolApproval(decision);
     const loops = db
       .prepare('SELECT id FROM loop_jobs WHERE project_id = ?')
       .all(decision.projectId) as Array<{ id: string }>;
@@ -1423,12 +1512,14 @@ export function createDaemonRuntime(options: {
     res.status(201).json(session);
   });
 
-  app.post('/api/projects/:id/pmo/rotate', (req, res) => {
+  app.post('/api/projects/:id/pmo/rotate', async (req, res) => {
     try {
-      const result = pmo.rotatePrimaryPmo(req.params.id);
+      const result = await pmo.rotatePrimaryPmoWithAgent(req.params.id);
       res.status(201).json(result);
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : 'PMO rotation failed' });
+      const msg = err instanceof Error ? err.message : 'PMO rotation failed';
+      const status = msg.includes('正在执行') ? 409 : msg.includes('not found') ? 404 : 400;
+      res.status(status).json({ error: msg });
     }
   });
 
@@ -1490,6 +1581,10 @@ export function createDaemonRuntime(options: {
       if (!sessRow) {
         return res.status(404).json({ error: `Session not found: ${sessionId}` });
       }
+      if (pmo.isSessionBusy(sessionId)) {
+        const item = pmo.enqueueChatMessage(sessionId, chatPayload);
+        return res.status(202).json({ accepted: true, queued: true, sessionId, item });
+      }
       void pmo.handleChat(sessionId, chatPayload).catch((err) => {
         console.error('[CoveWorker Daemon] async chat failed:', err);
       });
@@ -1503,12 +1598,129 @@ export function createDaemonRuntime(options: {
     }
   });
 
-  app.post('/api/sessions/:id/compact', (req, res) => {
+  app.get('/api/sessions/:id/queue', (req, res) => {
+    res.json({ items: pmo.listQueuedMessages(String(req.params.id)) });
+  });
+
+  app.get('/api/sessions/:id/reports', (req, res) => {
+    const sessionId = String(req.params.id);
+    const exists = db.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId);
+    if (!exists) return res.status(404).json({ error: `Session not found: ${sessionId}` });
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const reports = pmo.listSessionReports(sessionId, limit);
+    const unreadCount = reports.filter((r) => r.status === 'unread').length;
+    res.json({ sessionId, reports, unreadCount });
+  });
+
+  app.post('/api/sessions/:id/queue', (req: AuthedRequest, res: Response) => {
+    const parsed = ChatRequestSchema.safeParse(req.body);
+    if (!parsed.success) return sendZodError(res, parsed.error);
+    const sessionId = String(req.params.id);
+    const sessRow = db
+      .prepare('SELECT id, project_id, pmo_role FROM sessions WHERE id = ?')
+      .get(sessionId) as { id: string; project_id: string; pmo_role?: string } | undefined;
+    if (!sessRow) return res.status(404).json({ error: `Session not found: ${sessionId}` });
+    if (sessRow.pmo_role === 'archived_readonly') {
+      return res.status(400).json({
+        error: '该 PMO 班次已换班归档为只读，请切换到当前「PMO 指挥台」继续对话。',
+      });
+    }
+    const chatPayload = { ...parsed.data };
+    if (
+      sessRow.pmo_role === 'primary' &&
+      req.coveActor?.kind === 'device' &&
+      !req.coveActor.device.isOwnerDevice
+    ) {
+      const memberAuth = authorize(db, req.coveActor, sessRow.project_id, 'owner');
+      const collabMode = getProjectPmoCollabMode(db, sessRow.project_id);
+      if (collabMode === 'owner_only' && !memberAuth.allowed) {
+        return res.status(403).json({
+          error: '当前项目 PMO 指挥台已设为仅 Owner 可控，请在具体任务会话或新建任务中协作。',
+        });
+      }
+      if (!memberAuth.allowed) {
+        chatPayload.content = `[协作者 ${req.coveActor.device.displayName}] ${chatPayload.content}`;
+      }
+    }
     try {
-      const result = contextManager.compactSession(req.params.id);
+      const item = pmo.enqueueChatMessage(sessionId, chatPayload);
+      res.status(201).json({ queued: true, item, items: pmo.listQueuedMessages(sessionId) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Enqueue failed' });
+    }
+  });
+
+  app.delete('/api/sessions/:id/queue/:queueId', (req, res) => {
+    const sessionId = String(req.params.id);
+    const queueId = String(req.params.queueId);
+    const items = pmo.removeQueuedMessage(sessionId, queueId);
+    res.json({ ok: true, items });
+  });
+
+  app.post('/api/sessions/:id/steer', (req: AuthedRequest, res: Response) => {
+    const sessionId = String(req.params.id);
+    const sessRow = db
+      .prepare('SELECT id, project_id, pmo_role FROM sessions WHERE id = ?')
+      .get(sessionId) as { id: string; project_id: string; pmo_role?: string } | undefined;
+    if (!sessRow) return res.status(404).json({ error: `Session not found: ${sessionId}` });
+    if (sessRow.pmo_role === 'archived_readonly') {
+      return res.status(400).json({
+        error: '该 PMO 班次已换班归档为只读，请切换到当前「PMO 指挥台」继续对话。',
+      });
+    }
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const queueId = typeof rawBody.queueId === 'string' && rawBody.queueId.trim() ? rawBody.queueId.trim() : undefined;
+    if (
+      sessRow.pmo_role === 'primary' &&
+      req.coveActor?.kind === 'device' &&
+      !req.coveActor.device.isOwnerDevice
+    ) {
+      const memberAuth = authorize(db, req.coveActor, sessRow.project_id, 'owner');
+      const collabMode = getProjectPmoCollabMode(db, sessRow.project_id);
+      if (collabMode === 'owner_only' && !memberAuth.allowed) {
+        return res.status(403).json({
+          error: '当前项目 PMO 指挥台已设为仅 Owner 可控，请在具体任务会话或新建任务中协作。',
+        });
+      }
+      if (!memberAuth.allowed && typeof rawBody.content === 'string' && rawBody.content.trim()) {
+        rawBody.content = `[协作者 ${req.coveActor.device.displayName}] ${rawBody.content}`;
+      }
+    }
+    try {
+      const result = pmo.steerChatMessage(sessionId, {
+        queueId,
+        content: typeof rawBody.content === 'string' ? rawBody.content : undefined,
+        roleId: typeof rawBody.roleId === 'string' ? rawBody.roleId : undefined,
+        modelOverride: typeof rawBody.modelOverride === 'string' ? rawBody.modelOverride : undefined,
+        effortOverride: typeof rawBody.effortOverride === 'string' ? rawBody.effortOverride : undefined,
+        permissionPreset:
+          rawBody.permissionPreset === 'auto' ||
+          rawBody.permissionPreset === 'skip_confirm' ||
+          rawBody.permissionPreset === 'read_only'
+            ? rawBody.permissionPreset
+            : undefined,
+        goalId: typeof rawBody.goalId === 'string' ? rawBody.goalId : undefined,
+        attachments: Array.isArray(rawBody.attachments) ? (rawBody.attachments as ChatAttachment[]) : undefined,
+      });
+      res.status(202).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Steer failed' });
+    }
+  });
+
+  app.post('/api/sessions/:id/compact', async (req, res) => {
+    try {
+      const result = await pmo.compactSessionWithAgent(req.params.id, { trigger: 'manual' });
       res.json(result);
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : 'Compact failed' });
+      const msg = err instanceof Error ? err.message : 'Compact failed';
+      const status =
+        msg.includes('正在执行') || msg.includes('正在生成')
+          ? 409
+          : msg.includes('not found')
+            ? 404
+            : 400;
+      res.status(status).json({ error: msg });
     }
   });
 
@@ -1968,6 +2180,17 @@ export function createDaemonRuntime(options: {
     res.json(sanitizeEnginesForClient(engines));
   });
 
+  app.post('/api/engines/:id/refresh-models', async (req, res) => {
+    const result = await refreshEngineModels(db, req.params.id, broadcast);
+    if (!result) return res.status(404).json({ error: 'Engine not found' });
+    res.json({
+      engine: sanitizeEngineForClient(result.engine),
+      engines: sanitizeEnginesForClient(result.engines),
+      addedModels: result.addedModels,
+      removedModels: result.removedModels,
+    });
+  });
+
   app.post('/api/engines/probe-cli-api', async (req, res) => {
     const parsed = ProbeCliApiSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
@@ -2380,6 +2603,7 @@ export function createDaemonRuntime(options: {
     const val = body.action?.value;
     if (val?.decisionId && val?.status) {
       const updated = resolveDecisionRecord(db, broadcast, val.decisionId, { status: val.status });
+      if (updated) notifyPendingToolApproval(updated);
       return res.json({ ok: true, decision: updated });
     }
     res.json({ ok: true });
@@ -2797,6 +3021,43 @@ export function createDaemonRuntime(options: {
   });
 
   // Subagent Mesh & Native Streamable HTTP MCP
+  app.get('/api/subagents', (req: AuthedRequest, res: Response) => {
+    const projectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
+    const parentSessionId =
+      typeof req.query.parentSessionId === 'string' && req.query.parentSessionId.trim()
+        ? req.query.parentSessionId.trim()
+        : undefined;
+    const goalId =
+      typeof req.query.goalId === 'string' && req.query.goalId.trim()
+        ? req.query.goalId.trim()
+        : undefined;
+    const rawLimit = Number(req.query.limit ?? 20);
+    const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.trunc(rawLimit))) : 20;
+    if (!projectId && !parentSessionId && !goalId) {
+      return res.status(400).json({ error: 'projectId, parentSessionId, or goalId is required' });
+    }
+    try {
+      const items = pmo.listSubagentSessions({
+        projectId: projectId || undefined,
+        parentSessionId,
+        goalId,
+        limit,
+      });
+      res.json({ subagents: items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to list subagents';
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/subagents/:id', (req, res) => {
+    const result = pmo.getSubagentSessionResult(req.params.id);
+    if (!result) {
+      return res.status(404).json({ error: `Subagent session not found: ${req.params.id}` });
+    }
+    res.json(result);
+  });
+
   app.post('/api/subagents/spawn', async (req, res) => {
     const parsed = SpawnSubagentSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
@@ -2819,6 +3080,22 @@ export function createDaemonRuntime(options: {
       const msg = err instanceof Error ? err.message : 'Subagent send failed';
       res.status(msg.includes('not found') ? 404 : 400).json({ error: msg });
     }
+  });
+
+  app.post('/api/subagents/close', (req, res) => {
+    const rawIds = Array.isArray(req.body?.childSessionIds)
+      ? (req.body.childSessionIds as unknown[])
+      : typeof req.body?.childSessionId === 'string'
+        ? [req.body.childSessionId]
+        : [];
+    const ids = Array.from(
+      new Set(rawIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0))
+    );
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'childSessionIds is required' });
+    }
+    const result = pmo.closeSubagentSessions(ids);
+    res.json(result);
   });
 
   app.all('/mcp', async (req, res) => {
@@ -2923,13 +3200,44 @@ export function createDaemonRuntime(options: {
           return forbidden();
         }
       }
-      if (
-        args.childSessionId !== undefined &&
-        !db
-          .prepare('SELECT 1 FROM sessions WHERE id = ? AND parent_session_id = ? AND project_id = ?')
-          .get(String(args.childSessionId), scope.sessionId, scope.projectId)
-      ) {
-        return forbidden();
+      if (args.childSessionId !== undefined || Array.isArray(args.childSessionIds)) {
+        const idsToCheck = [
+          ...(args.childSessionId !== undefined ? [String(args.childSessionId)] : []),
+          ...(Array.isArray(args.childSessionIds)
+            ? (args.childSessionIds as unknown[]).map((x) => String(x))
+            : []),
+        ];
+        const allowProjectScopedChild =
+          toolName === 'subagent_read' || toolName === 'subagent_close';
+        for (const childId of idsToCheck) {
+          const childAllowed = allowProjectScopedChild
+            ? scope.goalId
+              ? db
+                  .prepare(
+                    `SELECT 1 FROM sessions
+                     WHERE id = ? AND project_id = ? AND pmo_role = 'task_genie'
+                       AND (parent_session_id = ? OR goal_id = ?)`
+                  )
+                  .get(childId, scope.projectId, scope.sessionId, scope.goalId)
+              : (scope.spawnDepth ?? 0) === 0
+                ? db
+                    .prepare(
+                      `SELECT 1 FROM sessions
+                       WHERE id = ? AND project_id = ? AND pmo_role = 'task_genie'`
+                    )
+                    .get(childId, scope.projectId)
+                : db
+                    .prepare(
+                      'SELECT 1 FROM sessions WHERE id = ? AND parent_session_id = ? AND project_id = ?'
+                    )
+                    .get(childId, scope.sessionId, scope.projectId)
+            : db
+                .prepare('SELECT 1 FROM sessions WHERE id = ? AND parent_session_id = ? AND project_id = ?')
+                .get(childId, scope.sessionId, scope.projectId);
+          if (!childAllowed) {
+            return forbidden();
+          }
+        }
       }
       if (
         args.loopId !== undefined &&
@@ -2946,6 +3254,133 @@ export function createDaemonRuntime(options: {
           .get(String(args.ideaId), scope.projectId)
       ) {
         return forbidden();
+      }
+      if (
+        args.worktreeId !== undefined &&
+        !db
+          .prepare('SELECT 1 FROM worktrees WHERE id = ? AND project_id = ?')
+          .get(String(args.worktreeId), scope.projectId)
+      ) {
+        return forbidden();
+      }
+
+      if (
+        req.body?.method === 'tools/call' &&
+        toolName === 'loop_schedule' &&
+        scope.isLoopTick &&
+        args.action === 'create'
+      ) {
+        res.status(403).json({
+          jsonrpc: '2.0',
+          id: req.body?.id ?? null,
+          error: {
+            code: -32003,
+            message:
+              'Cannot create a new loop from inside a loop tick; async subagents and Task Leads automatically wake PMO on completion.',
+          },
+        });
+        return;
+      }
+
+      if (
+        req.body?.method === 'tools/call' &&
+        toolName === 'subagent_spawn' &&
+        scope.parentWriteLockKey &&
+        args.wait !== false &&
+        (args.worktreeMode === 'inherit' || args.workspaceMode === 'inherit') &&
+        args.permission !== 'read_only'
+      ) {
+        res.status(409).json({
+          jsonrpc: '2.0',
+          id: req.body?.id ?? null,
+          error: {
+            code: -32004,
+            message:
+              'Cannot synchronously wait on a subagent sharing the parent write lock; set wait=false or worktreeMode=isolated.',
+          },
+        });
+        return;
+      }
+
+      if (
+        req.body?.method === 'tools/call' &&
+        scope.approvalRequiredTools?.includes(toolName)
+      ) {
+        const caller = scope.callerLabel || '好友设备';
+        const previewLines: string[] = [];
+        if (toolName === 'tabbit_run') {
+          const scriptText = String(args.code ?? args.script ?? args.command ?? JSON.stringify(args, null, 2));
+          previewLines.push(`工具: tabbit_run\n${scriptText.slice(0, 3000)}`);
+        } else {
+          previewLines.push(`工具: ${toolName}\n${JSON.stringify(args, null, 2).slice(0, 3000)}`);
+        }
+        const approvalDecision = createDecisionRecord(db, broadcast, {
+          projectId: scope.projectId,
+          goalId: null,
+          title: `${caller} 请求执行 ${toolName}`,
+          summary: `来自远端好友设备（${caller}）的 CLI 请求在本机执行 ${toolName}，请确认参数与脚本安全后再批准。`,
+          recommendation: '仅在确认脚本或子任务内容符合预期时批准本次执行。',
+          options: [
+            {
+              id: 'approve',
+              label: '批准执行一次',
+              consequence: `允许本次 ${toolName} 调用在本机运行`,
+            },
+            {
+              id: 'reject',
+              label: '拒绝',
+              consequence: '拦截该调用并将拒绝结果返回给远端 CLI',
+            },
+          ],
+          riskType: 'high_risk_guard',
+          diffPreview: previewLines.join('\n'),
+        });
+
+        const approved = await new Promise<boolean>((resolveApproval) => {
+          let settled = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            pendingToolApprovals.delete(approvalDecision.id);
+            resolveApproval(ok);
+          };
+          const timer = setTimeout(() => {
+            resolveDecisionRecord(db, broadcast, approvalDecision.id, {
+              status: 'dismissed',
+              resolutionNote: '等待本机用户审批超时（5 分钟）',
+            });
+            finish(false);
+          }, 300_000);
+          timer.unref?.();
+          res.on('close', () => {
+            if (!settled && !res.writableEnded) {
+              resolveDecisionRecord(db, broadcast, approvalDecision.id, {
+                status: 'dismissed',
+                resolutionNote: '远端请求连接已断开',
+              });
+              finish(false);
+            }
+          });
+          pendingToolApprovals.set(approvalDecision.id, (resolved) => {
+            const ok = resolved.status === 'approved' && resolved.resolvedOptionId !== 'reject';
+            finish(ok);
+          });
+        });
+
+        if (!approved) {
+          if (!res.headersSent) {
+            res.status(403).json({
+              jsonrpc: '2.0',
+              id: req.body?.id ?? null,
+              error: {
+                code: -32003,
+                message: `User rejected or timed out remote ${toolName} approval request`,
+              },
+            });
+          }
+          return;
+        }
       }
     }
 

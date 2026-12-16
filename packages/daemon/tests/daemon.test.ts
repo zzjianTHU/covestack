@@ -6,8 +6,11 @@ import http from 'node:http';
 import { promisify } from 'node:util';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
+import { resolveHeadlessAdditionalDirs } from '../src/adapters/base.js';
 import { buildClaudeRunArgs } from '../src/adapters/claude.js';
 import { buildCodexExecArgs } from '../src/adapters/codex.js';
+import { readTools } from '../src/mcp/scope.js';
+import { createCoveMcpServer } from '../src/mcp/tools.js';
 import {
   createAgyStepParser,
   formatAgyAuthError,
@@ -583,7 +586,14 @@ describe('CoveWorker Daemon Core', () => {
       allSkills: scan.skills,
       ruleFiles: scan.ruleFiles,
     });
-    expect(claudeReadOnly.permissionFlags).toEqual(['--permission-mode', 'plan']);
+    expect(claudeReadOnly.permissionFlags).toEqual([
+      '--add-dir',
+      '<data/skills>',
+      '--allowedTools',
+      'Read,Glob,Grep,...',
+      '--permission-mode',
+      'plan',
+    ]);
 
     const codexWritable = buildCliInjectionPreview({
       role: backend,
@@ -626,7 +636,13 @@ describe('CoveWorker Daemon Core', () => {
       allSkills: scan.skills,
       ruleFiles: scan.ruleFiles,
     });
-    expect(codexWritable.permissionFlags).toEqual(['--sandbox', 'workspace-write', "-c 'notify=[]'"]);
+    expect(codexWritable.permissionFlags).toEqual([
+      '--sandbox',
+      'workspace-write',
+      '--add-dir',
+      '<data/skills>',
+      "-c 'notify=[]'",
+    ]);
     expect(codexWritable.effectiveSystemPrompt).toContain('deploy-check');
     expect(codexWritable.effectiveSystemPrompt).toContain('【冲突护栏】');
 
@@ -671,7 +687,13 @@ describe('CoveWorker Daemon Core', () => {
       allSkills: scan.skills,
       ruleFiles: scan.ruleFiles,
     });
-    expect(agyReadOnly.permissionFlags).toEqual(['--mode', 'auto', '--settings:deny-writes']);
+    expect(agyReadOnly.permissionFlags).toEqual([
+      '--mode',
+      'auto',
+      '--add-dir',
+      '<data/skills>',
+      '--settings:deny-writes',
+    ]);
     expect(agyReadOnly.cliCommandPreview).toContain('--output-format stream-json');
   });
 
@@ -2970,10 +2992,65 @@ fi
       prompt: 'run qa',
       cwd: '/tmp/repo',
       permission: 'worktree_write',
+      additionalDirs: ['/tmp/cove-extra-screenshots'],
       mcpHttpUrl: 'http://127.0.0.1:4318/mcp?projectId=proj-coveworker',
       onEvent: () => {},
     });
+    expect(codexArgs).toContain('approval_policy="never"');
     expect(codexArgs).toContain('mcp_servers.coveworker.default_tools_approval_mode="approve"');
+    expect(codexArgs).toContain('--add-dir');
+    expect(codexArgs).toContain('/tmp/cove-extra-screenshots');
+
+    const codexSkipConfirmArgs = buildCodexExecArgs({
+      engine: {
+        id: 'codex',
+        name: 'Codex CLI',
+        type: 'codex',
+        binaryPath: 'codex',
+        defaultModel: 'gpt-6.2-astra',
+        defaultEffort: 'medium',
+        availableModels: ['gpt-6.2-astra'],
+        availableEfforts: ['medium'],
+        healthStatus: 'ok',
+        healthMessage: '',
+        window3hLimitTokens: 800_000,
+        window7dLimitTokens: 8_000_000,
+      },
+      prompt: 'run qa',
+      cwd: '/tmp/repo',
+      permission: 'worktree_write',
+      permissionPreset: 'skip_confirm',
+      onEvent: () => {},
+    });
+    expect(codexSkipConfirmArgs).toContain('--dangerously-bypass-approvals-and-sandbox');
+    expect(codexSkipConfirmArgs).not.toContain('--sandbox');
+
+    const codexResumeArgs = buildCodexExecArgs(
+      {
+        engine: {
+          id: 'codex',
+          name: 'Codex CLI',
+          type: 'codex',
+          binaryPath: 'codex',
+          defaultModel: 'gpt-6.2-astra',
+          defaultEffort: 'medium',
+          availableModels: ['gpt-6.2-astra'],
+          availableEfforts: ['medium'],
+          healthStatus: 'ok',
+          healthMessage: '',
+          window3hLimitTokens: 800_000,
+          window7dLimitTokens: 8_000_000,
+        },
+        prompt: 'continue',
+        cwd: '/tmp/repo',
+        permission: 'worktree_write',
+        additionalDirs: ['/tmp/cove-extra-screenshots'],
+        onEvent: () => {},
+      },
+      'thread-123'
+    );
+    expect(codexResumeArgs).not.toContain('--add-dir');
+    expect(codexResumeArgs).toContain('approval_policy="never"');
 
     const claudeEngine = {
       id: 'claude',
@@ -2990,22 +3067,23 @@ fi
       window7dLimitTokens: 8_000_000,
     };
 
-    const claudeAcceptEditsArgs = buildClaudeRunArgs({
+    const claudeWriteArgs = buildClaudeRunArgs({
       engine: claudeEngine,
       prompt: 'run qa',
       cwd: '/tmp/repo',
       permission: 'worktree_write',
+      additionalDirs: ['/tmp/cove-extra-screenshots'],
       mcpConfigPath: '/tmp/proj.mcp.json',
       onEvent: () => {},
     });
-    expect(claudeAcceptEditsArgs).toContain('--mcp-config');
-    expect(claudeAcceptEditsArgs).toContain('/tmp/proj.mcp.json');
-    expect(claudeAcceptEditsArgs).toContain('--allowedTools');
-    expect(claudeAcceptEditsArgs).toContain('mcp__coveworker__*');
-    expect(claudeAcceptEditsArgs).toContain('--permission-mode');
-    expect(claudeAcceptEditsArgs).toContain('acceptEdits');
-    expect(claudeAcceptEditsArgs.indexOf('--allowedTools')).toBeLessThan(
-      claudeAcceptEditsArgs.indexOf('--permission-mode')
+    expect(claudeWriteArgs).toContain('--mcp-config');
+    expect(claudeWriteArgs).toContain('/tmp/proj.mcp.json');
+    expect(claudeWriteArgs).toContain('--add-dir');
+    expect(claudeWriteArgs).toContain('/tmp/cove-extra-screenshots');
+    expect(claudeWriteArgs).toContain('--dangerously-skip-permissions');
+    expect(claudeWriteArgs).not.toContain('--permission-mode');
+    expect(claudeWriteArgs.indexOf('--add-dir')).toBeLessThan(
+      claudeWriteArgs.indexOf('--mcp-config')
     );
 
     const claudeReadOnlyArgs = buildClaudeRunArgs({
@@ -3014,13 +3092,18 @@ fi
       cwd: '/tmp/repo',
       permission: 'read_only',
       permissionPreset: 'read_only',
+      additionalDirs: ['/tmp/cove-extra-screenshots'],
       mcpConfigPath: '/tmp/proj.mcp.json',
       onEvent: () => {},
     });
+    expect(claudeReadOnlyArgs).toContain('--add-dir');
+    expect(claudeReadOnlyArgs).toContain('/tmp/cove-extra-screenshots');
     expect(claudeReadOnlyArgs).toContain('--allowedTools');
     expect(claudeReadOnlyArgs).toContain('mcp__coveworker__*');
+    expect(claudeReadOnlyArgs).toContain('Read');
     expect(claudeReadOnlyArgs).toContain('--permission-mode');
     expect(claudeReadOnlyArgs).toContain('plan');
+    expect(claudeReadOnlyArgs).not.toContain('--dangerously-skip-permissions');
     expect(claudeReadOnlyArgs.indexOf('--allowedTools')).toBeLessThan(
       claudeReadOnlyArgs.indexOf('--permission-mode')
     );
@@ -3047,6 +3130,19 @@ fi
     });
     expect(claudeNoMcpArgs).not.toContain('--mcp-config');
     expect(claudeNoMcpArgs).not.toContain('--allowedTools');
+    expect(claudeNoMcpArgs).toContain('--dangerously-skip-permissions');
+
+    const claudeSandboxedArgs = buildClaudeRunArgs({
+      engine: {
+        ...claudeEngine,
+        envVars: { COVE_SANDBOX_PROFILE_PATH: '/tmp/remote.sb' },
+      },
+      prompt: 'remote job',
+      cwd: '/tmp/repo',
+      permission: 'worktree_write',
+      onEvent: () => {},
+    });
+    expect(claudeSandboxedArgs).not.toContain('--add-dir');
   });
 
   it('enforces two-tier skills (global base vs specialized) across Genies and supports policy updates', async () => {
@@ -3190,15 +3286,24 @@ fi
         pmoMsgs = (await (
           await fetch(`${base}/api/sessions/${primary.id}/messages`)
         ).json()) as typeof pmoMsgs;
-        if (
-          pmoMsgs.some((m) => m.metadata?.kind === 'pmo_escalation_response') &&
-          pmoMsgs.some((m) => m.metadata?.kind === 'pmo_escalation')
-        ) {
+        if (pmoMsgs.some((m) => m.metadata?.kind === 'pmo_escalation_response')) {
           break;
         }
       }
-      expect(pmoMsgs.some((m) => m.metadata?.kind === 'pmo_escalation')).toBe(true);
-      expect(pmoMsgs.some((m) => m.metadata?.kind === 'pmo_escalation_response')).toBe(true);
+      // Blocker escalation lands in dedicated session_reports inbox instead of polluting main chat stream
+      expect(pmoMsgs.some((m) => m.metadata?.kind === 'pmo_escalation')).toBe(false);
+      const wakeMsg = pmoMsgs.find((m) => m.metadata?.kind === 'pmo_escalation_response');
+      expect(wakeMsg).toBeDefined();
+      const reportsAfterWake = (await (
+        await fetch(`${base}/api/sessions/${primary.id}/reports`)
+      ).json()) as {
+        reports: Array<{ kind: string; status: string; consumedByMessageId?: string | null }>;
+        unreadCount: number;
+      };
+      expect(
+        reportsAfterWake.reports.some((r) => r.kind === 'blocker' && r.status === 'read')
+      ).toBe(true);
+      expect(reportsAfterWake.unreadCount).toBe(0);
 
       const incidents1 = (await (
         await fetch(`${base}/api/projects/proj-coveworker/incidents`)
@@ -3452,14 +3557,17 @@ fi
       expect(statusMap.get('run-old-dec')).toBe('skipped');
       expect(statusMap.get('run-old-exh')).toBe('exhausted');
 
-      // Primary PMO received both restart recovery notice and exhausted incident escalation
+      // Primary PMO received restart recovery notice, completion brief, and exhausted incident escalation in its report inbox
       const primary = runtime2.pmo.getPrimaryPmoSession('proj-coveworker')!;
-      const pmoMsgs = (await (
-        await fetch(`${base}/api/sessions/${primary.id}/messages`)
-      ).json()) as Array<{ content: string; metadata?: Record<string, unknown> }>;
-      expect(pmoMsgs.some((m) => m.metadata?.event === 'auto_resume_started')).toBe(true);
-      expect(pmoMsgs.some((m) => m.metadata?.event === 'auto_resume_completed')).toBe(true);
-      expect(pmoMsgs.some((m) => m.metadata?.kind === 'pmo_escalation')).toBe(true);
+      const pmoReports = (await (
+        await fetch(`${base}/api/sessions/${primary.id}/reports`)
+      ).json()) as {
+        reports: Array<{ kind: string; title: string; summary: string }>;
+        unreadCount: number;
+      };
+      expect(pmoReports.reports.some((r) => r.title.includes('服务已重启'))).toBe(true);
+      expect(pmoReports.reports.some((r) => r.kind === 'completion')).toBe(true);
+      expect(pmoReports.reports.some((r) => r.kind === 'error' || r.kind === 'blocker')).toBe(true);
 
       // Manual resume endpoint works on an idle session
       const manualRes = await fetch(`${base}/api/sessions/sess-rec-parent/resume`, {
@@ -3583,8 +3691,17 @@ fi
       const pmoMsgsBefore = (await (
         await fetch(`${base}/api/sessions/${primary.id}/messages`)
       ).json()) as Array<{ metadata?: Record<string, unknown> }>;
-      expect(pmoMsgsBefore.some((m) => m.metadata?.kind === 'pmo_escalation')).toBe(true);
+      expect(pmoMsgsBefore.some((m) => m.metadata?.kind === 'pmo_escalation')).toBe(false);
       expect(pmoMsgsBefore.some((m) => m.metadata?.kind === 'pmo_escalation_response')).toBe(false);
+      const pmoReportsBefore = (await (
+        await fetch(`${base}/api/sessions/${primary.id}/reports`)
+      ).json()) as {
+        reports: Array<{ kind: string; status: string }>;
+        unreadCount: number;
+      };
+      expect(pmoReportsBefore.unreadCount).toBe(1);
+      expect(pmoReportsBefore.reports[0]?.kind).toBe('blocker');
+      expect(pmoReportsBefore.reports[0]?.status).toBe('unread');
 
       const openIncidentsBefore = (await (
         await fetch(`${base}/api/projects/proj-coveworker/incidents?status=open`)
@@ -4049,6 +4166,153 @@ fi
       execSpy.mockRestore();
     } finally {
       await runtime.close();
+    }
+  });
+
+  it('resolves headless additional dirs, allows CatPaw bypass by default, and returns inline MCP image from desktop_screenshot', async () => {
+    const tmp = makeTempDir('cove-headless-perm-');
+    const dataDir = path.join(tmp, 'data');
+    const screenshotsDir = path.join(dataDir, 'screenshots');
+    const uploadsDir = path.join(dataDir, 'uploads');
+    const repoDir = path.join(tmp, 'repo');
+    fs.mkdirSync(screenshotsDir, { recursive: true });
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.mkdirSync(repoDir, { recursive: true });
+
+    const dirs = resolveHeadlessAdditionalDirs({
+      cwd: repoDir,
+      extraEnv: { COVE_DATA_DIR: dataDir },
+      additionalDirs: ['/tmp/custom-explicit-dir'],
+    });
+    expect(dirs).toContain(screenshotsDir);
+    expect(dirs).toContain(uploadsDir);
+    expect(dirs).toContain(path.resolve('/tmp/custom-explicit-dir'));
+
+    const sandboxedDirs = resolveHeadlessAdditionalDirs({
+      cwd: repoDir,
+      extraEnv: { COVE_DATA_DIR: dataDir, COVE_SANDBOX_PROFILE_PATH: '/tmp/sandbox.sb' },
+    });
+    expect(sandboxedDirs).not.toContain(screenshotsDir);
+    expect(sandboxedDirs).not.toContain(uploadsDir);
+
+    // Verify CatPaw defaults to unsafeBypassPermissions for write roles and plan for read_only
+    const fakeCatpaw = path.join(tmp, 'catpaw-cli');
+    const argsLog = path.join(tmp, 'catpaw-args.json');
+    fs.writeFileSync(
+      fakeCatpaw,
+      `#!/usr/bin/env node
+import fs from 'node:fs';
+fs.writeFileSync(${JSON.stringify(argsLog)}, JSON.stringify(process.argv.slice(2)));
+console.log('Assistant: ok');
+`,
+      { mode: 0o755 }
+    );
+    const genericAdapter = new GenericCliAdapter();
+    await genericAdapter.run({
+      engine: {
+        id: 'catpaw',
+        name: 'CatPaw CLI',
+        type: 'generic',
+        binaryPath: fakeCatpaw,
+        defaultModel: 'auto',
+        defaultEffort: 'medium',
+        availableModels: ['auto'],
+        availableEfforts: ['medium'],
+        healthStatus: 'ok',
+        healthMessage: '',
+        window3hLimitTokens: 1000,
+        window7dLimitTokens: 10000,
+        envVars: { CATPAW_COOKIE: 'ssoid=test' },
+      },
+      prompt: 'hi',
+      cwd: repoDir,
+      permission: 'worktree_write',
+      onEvent: () => {},
+    });
+    const catpawWriteArgs = JSON.parse(fs.readFileSync(argsLog, 'utf8')) as string[];
+    expect(catpawWriteArgs).toContain('--permission-mode');
+    expect(catpawWriteArgs).toContain('unsafeBypassPermissions');
+
+    await genericAdapter.run({
+      engine: {
+        id: 'catpaw',
+        name: 'CatPaw CLI',
+        type: 'generic',
+        binaryPath: fakeCatpaw,
+        defaultModel: 'auto',
+        defaultEffort: 'medium',
+        availableModels: ['auto'],
+        availableEfforts: ['medium'],
+        healthStatus: 'ok',
+        healthMessage: '',
+        window3hLimitTokens: 1000,
+        window7dLimitTokens: 10000,
+        envVars: { CATPAW_COOKIE: 'ssoid=test' },
+      },
+      prompt: 'inspect',
+      cwd: repoDir,
+      permission: 'read_only',
+      onEvent: () => {},
+    });
+    const catpawReadOnlyArgs = JSON.parse(fs.readFileSync(argsLog, 'utf8')) as string[];
+    expect(catpawReadOnlyArgs).toContain('plan');
+
+    // Verify readTools exposes desktop_status & desktop_screenshot
+    expect(readTools.has('desktop_status')).toBe(true);
+    expect(readTools.has('desktop_screenshot')).toBe(true);
+
+    // Verify desktop_screenshot MCP tool inlines PNG image bytes alongside JSON metadata
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const mockDaemon = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/computer/screenshot') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            fileName: 'screen-test.png',
+            filePath: path.join(screenshotsDir, 'screen-test.png'),
+            url: '/api/screenshots/screen-test.png',
+            screenWidth: 1440,
+            screenHeight: 900,
+          })
+        );
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/api/screenshots/screen-test.png') {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(tinyPng);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => mockDaemon.listen(0, '127.0.0.1', () => resolve()));
+    const mockPort = (mockDaemon.address() as { port: number }).port;
+    try {
+      const mcpServer = createCoveMcpServer({
+        daemonUrl: `http://127.0.0.1:${mockPort}`,
+      });
+      const registeredTools = (
+        mcpServer as unknown as {
+          _registeredTools: Record<
+            string,
+            { handler: (args: Record<string, unknown>, extra: unknown) => Promise<{ content: Array<Record<string, unknown>> }> }
+          >;
+        }
+      )._registeredTools;
+      const result = await registeredTools.desktop_screenshot.handler({}, {});
+      expect(result.content.length).toBe(2);
+      expect(result.content[0].type).toBe('text');
+      expect(String(result.content[0].text)).toContain('screen-test.png');
+      expect(result.content[1]).toEqual({
+        type: 'image',
+        mimeType: 'image/png',
+        data: tinyPng.toString('base64'),
+      });
+    } finally {
+      await new Promise<void>((resolve) => mockDaemon.close(() => resolve()));
     }
   });
 });

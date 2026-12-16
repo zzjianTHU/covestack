@@ -318,6 +318,24 @@ export async function takeDesktopScreenshot(
     // non-fatal
   }
 
+  // Keep Retina screenshots within LLM inline image size limits (~5MB base64)
+  // while preserving 1:1 logical coordinate fidelity.
+  if (fs.statSync(filePath).size > 2_500_000) {
+    const targetWidth = options?.region
+      ? Math.round(options.region.width)
+      : typeof status.screenWidth === 'number' && status.screenWidth > 0
+        ? Math.round(status.screenWidth)
+        : 1600;
+    try {
+      await execFileAsync('sips', ['--resampleWidth', String(targetWidth), filePath], {
+        env: buildEnrichedEnv(),
+        timeout: 10_000,
+      });
+    } catch {
+      // non-fatal: keep original PNG
+    }
+  }
+
   return {
     ok: true,
     fileName,
@@ -328,7 +346,7 @@ export async function takeDesktopScreenshot(
     scaleFactor: status.scaleFactor ?? null,
     frontmostApp: status.frontmostApp ?? null,
     accessibilityTrusted: status.accessibilityTrusted ?? null,
-    hint: '可直接用 read_file 查看该 PNG 截图；桌面点击坐标请使用逻辑像素 (0..screenWidth, 0..screenHeight)。',
+    hint: '已随 MCP 工具结果内联返回 PNG 图像（也可通过 filePath 读取）；桌面点击坐标请使用逻辑像素 (0..screenWidth, 0..screenHeight)。',
   };
 }
 

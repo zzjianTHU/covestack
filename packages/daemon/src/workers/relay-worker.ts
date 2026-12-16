@@ -16,6 +16,7 @@ import type { DbHandle } from '../db/database.js';
 import { RunTokens } from '../mcp/scope.js';
 import {
   applyRemotePushToWorktree,
+  cleanupRemoteDispatchRefs,
   handleGitInfoRefs,
   handleGitRpc,
   prepareLocalWorktreeForRemote,
@@ -27,8 +28,10 @@ import {
 } from '../relay/identity.js';
 import {
   getAllowedRemoteMcpTools,
+  getApprovalRequiredRemoteMcpTools,
   type HostToPeerFrame,
   type PeerToHostFrame,
+  resolveEffectiveTrustTier,
 } from '../relay/remote-protocol.js';
 import { loadRelayConfigFromDb } from '../relay/bridge-client.js';
 import { normalizeWsBaseUrl } from '../relay/transport.js';
@@ -50,8 +53,10 @@ interface ActiveRemoteJob {
   externalSessionId?: string;
   repoDir: string;
   stagingRef: string;
+  isReadOnly: boolean;
   leaseKey: string | null;
   expectedFencingToken: number | null;
+  leaseAbortCleanup?: () => void;
   mcpToken: string;
   resolve: (result: WorkerTaskResult) => void;
   reject: (err: Error) => void;
@@ -255,9 +260,11 @@ export class RelayWorkerNode implements WorkerNode {
   private tunnel: PeerControlTunnel | null = null;
   private offers: SharedCliOffer[] = [];
   private status: 'online' | 'offline' | 'busy' = 'offline';
+  private readonly localTrustTier: RemoteTrustTier;
   private trustTier: RemoteTrustTier;
   private lastSeenAt: number | null = null;
   private lastError: string | null = null;
+  private hasConnectedOnce = false;
 
   constructor(
     private connection: PeerWorkerConnection & { deviceToken: string; relaySecret?: string },
@@ -273,6 +280,7 @@ export class RelayWorkerNode implements WorkerNode {
   ) {
     this.id = `peer-${connection.id}`;
     this.name = connection.name;
+    this.localTrustTier = connection.trustTier;
     this.trustTier = connection.trustTier;
     this.offers = connection.offers;
   }
@@ -331,10 +339,14 @@ export class RelayWorkerNode implements WorkerNode {
         void this.handleHostFrame(frame);
       },
       (online, err) => {
+        const wasOffline = this.status === 'offline';
         this.status = online ? 'online' : 'offline';
         this.lastError = err ?? null;
         if (online) {
           this.lastSeenAt = Date.now();
+          if (this.hasConnectedOnce && wasOffline) {
+            void this.refreshCatalog().catch(() => {});
+          }
         } else {
           this.onCatalogUpdate(this.connection.id, this.offers, this.trustTier, false);
         }
@@ -342,6 +354,7 @@ export class RelayWorkerNode implements WorkerNode {
     );
     await this.tunnel.connect();
     await this.refreshCatalog();
+    this.hasConnectedOnce = true;
   }
 
   async refreshCatalog(): Promise<SharedCliOffer[]> {
@@ -355,9 +368,10 @@ export class RelayWorkerNode implements WorkerNode {
       this.pendingCatalogs.set(reqId, (res) => {
         clearTimeout(timer);
         this.offers = res.offers;
-        this.trustTier = res.trustTier;
+        // Remote peer can NEVER escalate local trust tier; take least-privilege intersection.
+        this.trustTier = resolveEffectiveTrustTier(this.localTrustTier, res.trustTier);
         this.lastSeenAt = Date.now();
-        this.onCatalogUpdate(this.connection.id, res.offers, res.trustTier, true);
+        this.onCatalogUpdate(this.connection.id, res.offers, this.trustTier, true);
         resolve(res.offers);
       });
       this.tunnel?.send({ kind: 'peer:catalog_req', id: reqId });
@@ -370,6 +384,9 @@ export class RelayWorkerNode implements WorkerNode {
     this.status = 'offline';
     for (const [runId, job] of this.activeJobs.entries()) {
       this.activeJobs.delete(runId);
+      job.leaseAbortCleanup?.();
+      this.runTokens.revoke(job.mcpToken);
+      void cleanupRemoteDispatchRefs(job.repoDir, job.stagingRef);
       job.reject(new Error('Remote worker disconnected'));
     }
   }
@@ -394,19 +411,36 @@ export class RelayWorkerNode implements WorkerNode {
       this.offers.find((o) => o.type === spec.engine.type)?.engineId ||
       spec.engine.id;
 
+    const isReadOnly =
+      spec.permission === 'read_only' || spec.permissionPreset === 'read_only';
+    const leaseKey = isReadOnly
+      ? null
+      : spec.writeLease?.key ?? (spec.worktreeId ? `wt:${spec.worktreeId}` : `cwd:${spec.cwd}`);
+    let expectedFencingToken: number | null = isReadOnly
+      ? null
+      : spec.writeLease?.fencingToken ?? null;
+    if (!isReadOnly && expectedFencingToken == null && this.leaseManager && leaseKey) {
+      const fallbackLease = this.leaseManager.getLease(leaseKey);
+      if (fallbackLease && fallbackLease.holderRunId === spec.runId) {
+        expectedFencingToken = fallbackLease.fencingToken;
+      }
+    }
+    if (!isReadOnly && this.leaseManager && (leaseKey == null || expectedFencingToken == null)) {
+      throw new Error('Writable remote dispatch requires a valid worktree write lease');
+    }
+
     const prepared = await prepareLocalWorktreeForRemote(spec.cwd, spec.runId);
-    const leaseKey = `cwd:${spec.cwd}`;
-    const wtLeaseKey = `wt:${spec.cwd}`;
-    const activeLease =
-      this.leaseManager?.getLease(leaseKey) ?? this.leaseManager?.getLease(wtLeaseKey) ?? null;
 
     const mcpToken = this.runTokens.issue({
       projectId: spec.projectId,
       sessionId: spec.sessionId,
       goalId: spec.goalId ?? null,
-      permission: spec.permission,
+      permission: isReadOnly ? 'read_only' : spec.permission,
       spawnDepth: 0,
       allowedTools: Array.from(getAllowedRemoteMcpTools(this.trustTier)),
+      approvalRequiredTools: Array.from(getApprovalRequiredRemoteMcpTools(this.trustTier)),
+      callerLabel: this.name,
+      parentWriteLockKey: leaseKey,
     });
 
     const steps: TraceStep[] = [];
@@ -419,12 +453,33 @@ export class RelayWorkerNode implements WorkerNode {
         outputTokens: 0,
         repoDir: prepared.repoDir,
         stagingRef: prepared.stagingRef,
-        leaseKey: activeLease?.worktreeId ?? null,
-        expectedFencingToken: activeLease?.fencingToken ?? null,
+        isReadOnly,
+        leaseKey,
+        expectedFencingToken,
         mcpToken,
         resolve,
         reject,
       };
+      if (spec.writeLease?.signal) {
+        const onLeaseLost = () => {
+          if (!this.activeJobs.has(spec.runId)) return;
+          this.activeJobs.delete(spec.runId);
+          this.runTokens.revoke(job.mcpToken);
+          this.tunnel?.send({ kind: 'job:cancel', runId: spec.runId });
+          void cleanupRemoteDispatchRefs(job.repoDir, job.stagingRef);
+          job.reject(new Error(`Aborted: lost worktree write lease (${leaseKey})`));
+        };
+        if (spec.writeLease.signal.aborted) {
+          this.runTokens.revoke(job.mcpToken);
+          void cleanupRemoteDispatchRefs(job.repoDir, job.stagingRef);
+          reject(new Error(`Aborted: worktree write lease already lost (${leaseKey})`));
+          return;
+        }
+        spec.writeLease.signal.addEventListener('abort', onLeaseLost, { once: true });
+        job.leaseAbortCleanup = () => {
+          spec.writeLease?.signal.removeEventListener('abort', onLeaseLost);
+        };
+      }
       this.activeJobs.set(spec.runId, job);
 
       const sent = this.tunnel!.send({
@@ -435,8 +490,8 @@ export class RelayWorkerNode implements WorkerNode {
         engineId: remoteEngineId,
         model: spec.model,
         effort: spec.effort,
-        permission: spec.permission,
-        permissionPreset: spec.permissionPreset,
+        permission: isReadOnly ? 'read_only' : spec.permission,
+        permissionPreset: isReadOnly ? 'read_only' : spec.permissionPreset,
         branchName: prepared.branchName,
         stagingRef: prepared.stagingRef,
         prompt: spec.prompt,
@@ -447,7 +502,9 @@ export class RelayWorkerNode implements WorkerNode {
 
       if (!sent) {
         this.activeJobs.delete(spec.runId);
+        job.leaseAbortCleanup?.();
         this.runTokens.revoke(mcpToken);
+        void cleanupRemoteDispatchRefs(job.repoDir, job.stagingRef);
         reject(new Error(`无法向远程节点「${this.name}」发送执行指令`));
       }
     });
@@ -488,7 +545,8 @@ export class RelayWorkerNode implements WorkerNode {
         job.outputTokens += frame.outputTokens;
         return;
       case 'job:rate_limit':
-        job.hooks.onRateLimit(frame.engineId, frame.message, frame.cooldownMs);
+        // Always map rate limit to A's virtual remote engine ID, never B's raw engineId (which would taint A's local CLI).
+        job.hooks.onRateLimit(job.spec.engine.id, frame.message, frame.cooldownMs);
         return;
       case 'git:req':
         await this.handleGitRequest(job, frame);
@@ -498,25 +556,44 @@ export class RelayWorkerNode implements WorkerNode {
         return;
       case 'job:error': {
         this.activeJobs.delete(job.spec.runId);
+        job.leaseAbortCleanup?.();
         this.runTokens.revoke(job.mcpToken);
-        job.reject(new Error(frame.error || 'Remote CLI execution failed'));
+        void cleanupRemoteDispatchRefs(job.repoDir, job.stagingRef);
+        const msg = frame.error || 'Remote CLI execution failed';
+        job.reject(new Error(frame.aborted && !/abort/i.test(msg) ? `Aborted: ${msg}` : msg));
         return;
       }
       case 'job:done': {
         this.activeJobs.delete(job.spec.runId);
+        job.leaseAbortCleanup?.();
         this.runTokens.revoke(job.mcpToken);
         try {
-          const applied = await applyRemotePushToWorktree(job.repoDir, job.stagingRef);
-          if (applied.updated) {
-            const syncStep: TraceStep = {
-              id: randomUUID().slice(0, 8),
-              kind: 'handoff',
-              label: `已回流远程改动 (${applied.changedFiles.length} 个文件)`,
-              detail: applied.changedFiles.slice(0, 8).join(', '),
-              timestamp: Date.now(),
-            };
-            job.steps.push(syncStep);
-            job.hooks.onTraceStep(syncStep);
+          if (job.isReadOnly) {
+            await cleanupRemoteDispatchRefs(job.repoDir, job.stagingRef);
+          } else {
+            if (this.leaseManager) {
+              const valid =
+                job.leaseKey != null &&
+                job.expectedFencingToken != null &&
+                this.leaseManager.verifyFencingToken(job.leaseKey, job.expectedFencingToken);
+              if (!valid) {
+                throw new Error(
+                  `Worktree lease fencing token invalid or expired before apply; remote edits preserved in ${job.stagingRef}`
+                );
+              }
+            }
+            const applied = await applyRemotePushToWorktree(job.repoDir, job.stagingRef);
+            if (applied.updated) {
+              const syncStep: TraceStep = {
+                id: randomUUID().slice(0, 8),
+                kind: 'handoff',
+                label: `已回流远程改动 (${applied.changedFiles.length} 个文件)`,
+                detail: applied.changedFiles.slice(0, 8).join(', '),
+                timestamp: Date.now(),
+              };
+              job.steps.push(syncStep);
+              job.hooks.onTraceStep(syncStep);
+            }
           }
           job.resolve({
             finalText: frame.finalText,
@@ -584,11 +661,23 @@ export class RelayWorkerNode implements WorkerNode {
       }
 
       if (parsed.pathname.endsWith('/git-receive-pack')) {
-        if (job.leaseKey && job.expectedFencingToken != null && this.leaseManager) {
-          const valid = this.leaseManager.verifyFencingToken(
-            job.leaseKey,
-            job.expectedFencingToken
-          );
+        if (job.isReadOnly) {
+          this.tunnel?.send({
+            kind: 'git:res',
+            id: frame.id,
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+            bodyBase64: Buffer.from(
+              JSON.stringify({ error: 'Read-only remote run cannot push git changes' })
+            ).toString('base64'),
+          });
+          return;
+        }
+        if (this.leaseManager) {
+          const valid =
+            job.leaseKey != null &&
+            job.expectedFencingToken != null &&
+            this.leaseManager.verifyFencingToken(job.leaseKey, job.expectedFencingToken);
           if (!valid) {
             this.tunnel?.send({
               kind: 'git:res',

@@ -5,8 +5,9 @@ import { Check, ChevronDown } from 'lucide-react';
 export interface GlassSelectOption {
   value: string;
   label: string;
+  hint?: string;
   group?: string;
-  subLabel?: string;
+  subLabel?: React.ReactNode;
   icon?: React.ReactNode;
   badge?: string;
   dotColor?: string;
@@ -184,6 +185,7 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
               top: coords.top,
               bottom: coords.bottom,
               minWidth: coords.width,
+              maxWidth: 'calc(100vw - 24px)',
             }}
           >
             {options.length === 0 ? (
@@ -220,7 +222,7 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
                             : 'text-[var(--cw-text-muted)]'
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         {opt.dotColor && (
                           <span
                             className="h-2 w-2 shrink-0 rounded-full"
@@ -228,12 +230,19 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
                           />
                         )}
                         {opt.icon && <span className="shrink-0">{opt.icon}</span>}
-                        <div className="min-w-0">
-                          <div className="truncate font-medium text-[var(--cw-text)]">
-                            {opt.label}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-baseline gap-1.5">
+                            <span className="truncate font-medium text-[var(--cw-text)]">
+                              {opt.label}
+                            </span>
+                            {opt.hint && (
+                              <span className="truncate text-[10.5px] font-normal text-[var(--cw-text-faint)]">
+                                {opt.hint}
+                              </span>
+                            )}
                           </div>
                           {opt.subLabel && (
-                            <div className="truncate text-[10px] text-[var(--cw-text-faint)]">
+                            <div className="mt-0.5 truncate text-[10px] text-[var(--cw-text-faint)]">
                               {opt.subLabel}
                             </div>
                           )}

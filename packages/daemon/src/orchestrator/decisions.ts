@@ -5,6 +5,7 @@ import { mapDecisionRow, type DbHandle } from '../db/database.js';
 export interface CreateDecisionInput {
   projectId: string;
   goalId?: string | null;
+  sessionId?: string | null;
   title: string;
   summary: string;
   recommendation: string;
@@ -24,13 +25,14 @@ export function createDecisionRecord(
   const now = Date.now();
   db.prepare(
     `INSERT INTO decisions (
-      id, project_id, goal_id, title, summary, recommendation, options,
+      id, project_id, goal_id, session_id, title, summary, recommendation, options,
       risk_type, diff_preview, preview_url, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
   ).run(
     id,
     input.projectId,
     input.goalId ?? null,
+    input.sessionId ?? null,
     input.title,
     input.summary,
     input.recommendation,

@@ -112,10 +112,19 @@ export class ContextManager {
 
   /**
    * Anchor-preserving compaction: pins Project First Principles + active Goal snapshot
-   * + condensed recent conversation summary, resets external CLI session ID so next turn
-   * stays crisp and low-cost.
+   * + Agent-synthesized structured handover summary (or improved structured fallback),
+   * resets external CLI session ID so next turn injects the anchor cleanly at low cost.
    */
-  compactSession(sessionId: string): { session: Session; summaryMessageId: string } {
+  compactSession(
+    sessionId: string,
+    options?: {
+      summaryBody?: string | null;
+      summarySource?: 'agent' | 'fallback';
+      trigger?: 'manual' | 'auto';
+      engineId?: string;
+      model?: string;
+    }
+  ): { session: Session; summaryMessageId: string; summarySource: 'agent' | 'fallback' } {
     const sessRow = this.db
       .prepare('SELECT * FROM sessions WHERE id = ?')
       .get(sessionId) as Record<string, unknown> | undefined;
@@ -129,7 +138,9 @@ export class ContextManager {
     const project = mapProjectRow(projRow);
 
     const goalRows = this.db
-      .prepare('SELECT * FROM goals WHERE project_id = ? ORDER BY sort_order ASC LIMIT 12')
+      .prepare(
+        `SELECT * FROM goals WHERE project_id = ? AND status != 'done' ORDER BY sort_order ASC LIMIT 12`
+      )
       .all(session.projectId) as Record<string, unknown>[];
     const goals = goalRows.map(mapGoalRow);
 
@@ -138,26 +149,60 @@ export class ContextManager {
       .all(sessionId) as Record<string, unknown>[];
     const messages = msgRows.map(mapMessageRow);
 
-    const recentSnippets = messages
-      .slice(-6)
-      .map((m) => `- ${m.senderType === 'user' ? '用户' : '协同摘要'}: ${m.content.replace(/\s+/g, ' ').slice(0, 90)}`)
+    const goalLines = goals
+      .map((g) => `- [${g.track === 'side' ? '支线' : '主线'}/${g.status}] ${g.title} (${g.id})`)
       .join('\n');
 
-    const goalLines = goals
-      .map((g) => `- [${g.horizon}/${g.status}] ${g.title}`)
-      .join('\n');
+    const agentBody = options?.summaryBody?.trim() || '';
+    const summarySource: 'agent' | 'fallback' =
+      agentBody.length > 0 ? (options?.summarySource ?? 'agent') : 'fallback';
+    const trigger: 'manual' | 'auto' = options?.trigger ?? 'manual';
+
+    let digestSection: string;
+    if (agentBody.length > 0) {
+      digestSection = `**锚点三 · Agent 结构化交接摘要：**\n${agentBody}`;
+    } else {
+      const priorAnchors = messages.filter((m) => {
+        const kind = (m.metadata as Record<string, unknown> | null)?.kind;
+        return kind === 'compaction_anchor' || kind === 'pmo_rotation_anchor';
+      });
+      const lastAnchor = priorAnchors.length > 0 ? priorAnchors[priorAnchors.length - 1] : null;
+      const nonSystemMsgs = messages.filter(
+        (m) => m.senderType === 'user' || m.senderType === 'role'
+      );
+      const recentSnippets = nonSystemMsgs
+        .slice(-10)
+        .map((m) => {
+          const text = m.content.replace(/\s+/g, ' ').trim();
+          const clipped = text.length > 320 ? `${text.slice(0, 320)}…` : text;
+          return `- ${m.senderType === 'user' ? '用户' : 'Agent'}: ${clipped}`;
+        })
+        .join('\n');
+
+      const parts: string[] = [];
+      if (lastAnchor) {
+        const prevClipped = lastAnchor.content.trim().slice(0, 1200);
+        parts.push(`**前置交接锚点摘录：**\n${prevClipped}`);
+      }
+      parts.push(`**锚点三 · 压缩前对话纪要（规则兜底）：**\n${recentSnippets || '（无前置记录）'}`);
+      digestSection = parts.join('\n\n');
+    }
+
+    const titleLine =
+      trigger === 'auto'
+        ? '### 上下文已自动锚点压缩（已重置底层 CLI 冗余历史，下一轮自动注入）'
+        : '### 上下文已锚点压缩（已重置底层 CLI 冗余历史，下一轮自动注入）';
 
     const anchorText = [
-      '### 上下文已锚点压缩（已重置底层 CLI 冗余历史）',
+      titleLine,
       '',
       '**锚点一 · 项目第一性原理：**',
       project.firstPrinciples || '（暂未设置）',
       '',
-      '**锚点二 · 看板当前目标快照：**',
-      goalLines || '（暂无目标）',
+      '**锚点二 · 看板当前活跃目标：**',
+      goalLines || '（暂无进行中目标）',
       '',
-      '**锚点三 · 压缩前关键对话纪要：**',
-      recentSnippets || '（无前置记录）',
+      digestSection,
     ].join('\n');
 
     const compactedTokens = Math.max(450, Math.ceil(anchorText.length / 2));
@@ -184,7 +229,13 @@ export class ContextManager {
         summaryMessageId,
         sessionId,
         anchorText,
-        JSON.stringify({ kind: 'compaction_anchor' }),
+        JSON.stringify({
+          kind: 'compaction_anchor',
+          summarySource,
+          trigger,
+          ...(options?.engineId ? { engineId: options.engineId } : {}),
+          ...(options?.model ? { model: options.model } : {}),
+        }),
         now
       );
 
@@ -199,6 +250,6 @@ export class ContextManager {
       payload: { sessionId, messageId: summaryMessageId },
     });
 
-    return { session: updatedSession, summaryMessageId };
+    return { session: updatedSession, summaryMessageId, summarySource };
   }
 }

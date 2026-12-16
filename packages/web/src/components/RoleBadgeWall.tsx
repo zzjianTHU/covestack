@@ -8,6 +8,7 @@ import {
   Globe,
   Orbit,
   Plus,
+  RefreshCw,
   Shield,
   Sparkles,
   Terminal,
@@ -31,6 +32,14 @@ import { InfoTooltip } from './ui/InfoTooltip';
 
 const BUILTIN_IDS = new Set(['claude', 'codex', 'gemini', 'catpaw', 'dsh', 'mock']);
 
+function withCurrentOption(list: string[], current?: string): string[] {
+  const result = list.filter(Boolean);
+  if (current && !result.includes(current)) {
+    return [current, ...result];
+  }
+  return result.length > 0 ? result : current ? [current] : ['default'];
+}
+
 export const RoleBadgeWall: React.FC = () => {
   const {
     roles,
@@ -44,11 +53,27 @@ export const RoleBadgeWall: React.FC = () => {
     setCreatingRole,
     setSetupWizardStep,
     refreshRoles,
+    refreshEnginesAndQuota,
     showToast,
   } = useCoveStore();
 
   const [previewRunning, setPreviewRunning] = useState(false);
+  const [refreshingAllModels, setRefreshingAllModels] = useState(false);
   const isAstronaut = genieTheme === 'astronaut';
+
+  const handleRefreshAllModels = async () => {
+    if (refreshingAllModels) return;
+    setRefreshingAllModels(true);
+    try {
+      await api.checkEngines();
+      await refreshEnginesAndQuota();
+      showToast('已重新探测本机 CLI 最新模型列表');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '刷新模型列表失败');
+    } finally {
+      setRefreshingAllModels(false);
+    }
+  };
 
   const engineMap = new Map(engines.map((e) => [e.id, e]));
   const busyRoleIds = new Set(activeRuns.map((r) => r.roleId));
@@ -60,12 +85,26 @@ export const RoleBadgeWall: React.FC = () => {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--cw-border)] bg-[var(--cw-surface)]/55 px-7 py-4 backdrop-blur-md">
+      <header
+        data-tauri-drag-region
+        className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--cw-border)] bg-[var(--cw-surface)]/55 px-7 py-4 backdrop-blur-md"
+      >
         <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
           <h1 className="text-[15px] font-semibold tracking-tight text-[var(--cw-text)]">Genies</h1>
           <span className="text-xs text-[var(--cw-text-muted)]">{roles.length} 位</span>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 whitespace-nowrap">
+          <button
+            type="button"
+            disabled={refreshingAllModels}
+            onClick={() => void handleRefreshAllModels()}
+            title="重新拉取各 CLI 最新可用模型与思考强度"
+            className="flex items-center gap-1.5 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface)] px-3 py-1.5 text-xs font-medium text-[var(--cw-text-muted)] transition hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)] disabled:cursor-wait"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshingAllModels ? 'animate-spin' : ''}`} />
+            <span>{refreshingAllModels ? '刷新中...' : '刷新模型'}</span>
+          </button>
+
           {/* Live Running Animation Preview Toggle */}
           <button
             type="button"
@@ -454,9 +493,10 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
   onSaved,
   onDeleted,
 }) => {
-  const { skills, activeProjectId, genieTheme, showToast } = useCoveStore();
+  const { skills, activeProjectId, genieTheme, refreshEnginesAndQuota, showToast } = useCoveStore();
   const isNew = !role;
   const [previewFlight, setPreviewFlight] = useState(false);
+  const [refreshingModels, setRefreshingModels] = useState(false);
   const avatarOptions = useMemo(
     () =>
       AVATAR_OPTION_KEYS.map((key) => {
@@ -525,12 +565,43 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
   };
 
   const selectedEngine = engines.find((e) => e.id === primaryEngineId) || engines[0];
+  const canRefreshSelectedEngine = Boolean(
+    selectedEngine &&
+      selectedEngine.type !== 'mock' &&
+      !selectedEngine.envVars?.COVE_REMOTE_WORKER_ID &&
+      !selectedEngine.binaryPath.startsWith('remote://')
+  );
+
+  const handleRefreshSelectedModels = async () => {
+    if (!selectedEngine || !canRefreshSelectedEngine || refreshingModels) return;
+    setRefreshingModels(true);
+    try {
+      const res = await api.refreshEngineModels(selectedEngine.id);
+      await refreshEnginesAndQuota();
+      if (res.addedModels.length > 0) {
+        const preview = res.addedModels.slice(0, 3).join('、');
+        const suffix = res.addedModels.length > 3 ? ` 等 ${res.addedModels.length} 个` : '';
+        showToast(
+          `已刷新 ${res.engine.name}：发现新模型 ${preview}${suffix}（共 ${res.engine.availableModels.length} 个）`
+        );
+      } else {
+        showToast(`已同步 ${res.engine.name} 最新模型列表（共 ${res.engine.availableModels.length} 个）`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '刷新模型列表失败');
+    } finally {
+      setRefreshingModels(false);
+    }
+  };
 
   const handleEngineChange = (nextEngineId: string) => {
     setPrimaryEngineId(nextEngineId);
     const eng = engines.find((e) => e.id === nextEngineId);
     if (eng) {
-      setPrimaryModel(eng.defaultModel);
+      const nextModel = eng.availableModels.includes(eng.defaultModel)
+        ? eng.defaultModel
+        : eng.availableModels[0] || eng.defaultModel;
+      setPrimaryModel(nextModel);
       setPrimaryEffort(eng.defaultEffort);
     }
   };
@@ -696,9 +767,23 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
 
           {/* Primary Engine / Model / Reasoning Effort */}
           <div className="rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/35 p-3.5">
-            <div className="mb-2.5 flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
-              <Sparkles className="h-3.5 w-3.5 text-blue-400" />
-              首选 CLI 引擎、模型与思考强度
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-medium text-[var(--cw-text)]">
+                <Sparkles className="h-3.5 w-3.5 text-blue-400" />
+                首选 CLI 引擎、模型与思考强度
+              </div>
+              {canRefreshSelectedEngine && (
+                <button
+                  type="button"
+                  disabled={refreshingModels}
+                  onClick={() => void handleRefreshSelectedModels()}
+                  title={`向 ${selectedEngine?.name || '当前 CLI'} 实时拉取最新模型与思考强度`}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--cw-border)] bg-[var(--cw-surface)] px-2 py-0.5 text-[11px] text-[var(--cw-text-muted)] transition hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)] disabled:cursor-wait"
+                >
+                  <RefreshCw className={`h-3 w-3 ${refreshingModels ? 'animate-spin' : ''}`} />
+                  <span>{refreshingModels ? '刷新中...' : '刷新模型'}</span>
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-3 gap-2.5">
               <div>
@@ -740,9 +825,9 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                   size="sm"
                   value={primaryModel}
                   onChange={setPrimaryModel}
-                  options={(selectedEngine?.availableModels.length
-                    ? selectedEngine.availableModels
-                    : [primaryModel]
+                  options={withCurrentOption(
+                    selectedEngine?.availableModels || [],
+                    primaryModel
                   ).map((m) => ({ value: m, label: m }))}
                 />
               </div>
@@ -753,9 +838,11 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                   size="sm"
                   value={primaryEffort}
                   onChange={setPrimaryEffort}
-                  options={(selectedEngine?.availableEfforts.length
-                    ? selectedEngine.availableEfforts
-                    : ['low', 'medium', 'high', 'xhigh']
+                  options={withCurrentOption(
+                    selectedEngine?.availableEfforts.length
+                      ? selectedEngine.availableEfforts
+                      : ['low', 'medium', 'high', 'xhigh'],
+                    primaryEffort
                   ).map((ef) => ({ value: ef, label: ef }))}
                 />
               </div>
@@ -824,9 +911,9 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                           copy[idx] = { ...copy[idx], model: val };
                           setFallbackChain(copy);
                         }}
-                        options={(fbEng?.availableModels.length
-                          ? fbEng.availableModels
-                          : [fb.model || 'default']
+                        options={withCurrentOption(
+                          fbEng?.availableModels || [],
+                          fb.model || fbEng?.defaultModel || 'default'
                         ).map((m) => ({ value: m, label: m }))}
                       />
                       <GlassSelect
@@ -838,7 +925,12 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                           copy[idx] = { ...copy[idx], effort: val };
                           setFallbackChain(copy);
                         }}
-                        options={['low', 'medium', 'high', 'xhigh'].map((ef) => ({
+                        options={withCurrentOption(
+                          fbEng?.availableEfforts.length
+                            ? fbEng.availableEfforts
+                            : ['low', 'medium', 'high', 'xhigh'],
+                          fb.effort || fbEng?.defaultEffort || 'medium'
+                        ).map((ef) => ({
                           value: ef,
                           label: ef,
                         }))}

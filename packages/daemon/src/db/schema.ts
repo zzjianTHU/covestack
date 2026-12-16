@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS decisions (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
   goal_id TEXT,
+  session_id TEXT,
   title TEXT NOT NULL,
   summary TEXT NOT NULL,
   recommendation TEXT NOT NULL,
@@ -157,6 +158,20 @@ CREATE TABLE IF NOT EXISTS task_context_capsules (
   updated_by_session_id TEXT,
   updated_at INTEGER NOT NULL,
   FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_domain_memories (
+  project_id TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  architecture TEXT NOT NULL DEFAULT '',
+  key_files TEXT NOT NULL DEFAULT '[]',
+  verified_commands TEXT NOT NULL DEFAULT '[]',
+  pitfalls TEXT NOT NULL DEFAULT '[]',
+  updated_by_session_id TEXT,
+  updated_by_role TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, domain),
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -300,6 +315,27 @@ CREATE TABLE IF NOT EXISTS pmo_incidents (
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS session_reports (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  target_session_id TEXT NOT NULL,
+  source_session_id TEXT,
+  goal_id TEXT,
+  incident_id TEXT,
+  role_id TEXT,
+  role_name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'completion',
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  detail TEXT,
+  status TEXT NOT NULL DEFAULT 'unread',
+  consumed_by_message_id TEXT,
+  created_at INTEGER NOT NULL,
+  read_at INTEGER,
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  FOREIGN KEY (target_session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -395,6 +431,8 @@ CREATE INDEX IF NOT EXISTS idx_runs_status ON task_runs(status, last_heartbeat_a
 CREATE INDEX IF NOT EXISTS idx_usage_engine_time ON usage_events(engine_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_delivery_project ON delivery_runs(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_pmo_incidents_project ON pmo_incidents(project_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_session_reports_target ON session_reports(target_session_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_session_reports_project ON session_reports(project_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_trusted_devices_active ON trusted_devices(active, expires_at);
 CREATE INDEX IF NOT EXISTS idx_project_members_pubkey ON project_members(peer_pubkey);
 CREATE INDEX IF NOT EXISTS idx_worktree_leases_expires ON worktree_leases(expires_at);

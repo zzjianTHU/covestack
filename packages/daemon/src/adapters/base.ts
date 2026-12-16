@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { EngineConfig, EngineType, PlanItem, RolePermission, SubagentTraceInfo } from '@coveworker/shared';
 import { buildEnrichedEnv } from '../config.js';
+import { getBuiltinSkillRoots, getDefaultGlobalSkillRoots } from '../skills/scanner.js';
 
 export interface AdapterHealthResult {
   status: EngineConfig['healthStatus'];
@@ -38,6 +40,7 @@ export interface AdapterRunOptions {
   effort?: string;
   permission: RolePermission;
   permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
+  additionalDirs?: string[];
   resumeSessionId?: string | null;
   mcpConfigPath?: string | null;
   mcpHttpUrl?: string | null;
@@ -207,13 +210,52 @@ export interface SpawnStreamingOptions {
   onSpawn?: (controls: { terminateGracefully: (delayMs?: number) => void }) => void;
 }
 
+function terminateChildProcess(child: ReturnType<typeof spawn>, force: boolean): void {
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', ...(force ? ['/F'] : [])], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      killer.on('error', () => {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+      });
+    } catch {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+    }
+    return;
+  }
+  try {
+    child.kill(force ? 'SIGKILL' : 'SIGTERM');
+  } catch {
+    // ignore
+  }
+}
+
 /** Shared line-buffered child process runner for all headless CLI adapters. */
 export function spawnLineBuffered(opts: SpawnStreamingOptions): Promise<number> {
   return new Promise((resolve, reject) => {
+    if (opts.abortSignal?.aborted) {
+      reject(new Error('Process aborted before start'));
+      return;
+    }
+
     const sandboxProfile = opts.extraEnv?.COVE_SANDBOX_PROFILE_PATH;
     const childEnvVars = opts.extraEnv ? { ...opts.extraEnv } : undefined;
     if (childEnvVars) {
       delete childEnvVars.COVE_SANDBOX_PROFILE_PATH;
+    }
+    if (sandboxProfile && (process.platform !== 'darwin' || !fs.existsSync('/usr/bin/sandbox-exec'))) {
+      reject(new Error('Required macOS Seatbelt sandbox-exec is unavailable on this host'));
+      return;
     }
     const useDarwinSandbox =
       process.platform === 'darwin' &&
@@ -239,6 +281,8 @@ export function spawnLineBuffered(opts: SpawnStreamingOptions): Promise<number> 
     let gracefulTimer: ReturnType<typeof setTimeout> | null = null;
     let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
     let gracefullyStopped = false;
+    let aborted = false;
+    let exited = false;
 
     const flushLines = (chunk: string, isErr: boolean) => {
       if (isErr) {
@@ -263,28 +307,31 @@ export function spawnLineBuffered(opts: SpawnStreamingOptions): Promise<number> 
 
     opts.onSpawn?.({
       terminateGracefully: (delayMs = 250) => {
-        if (gracefulTimer) return;
+        if (gracefulTimer || exited) return;
         gracefulTimer = setTimeout(() => {
+          if (exited) return;
           gracefullyStopped = true;
-          if (!child.killed) {
-            child.kill('SIGTERM');
-            forceKillTimer = setTimeout(() => {
-              if (!child.killed) child.kill('SIGKILL');
-            }, 1500);
-          }
+          terminateChildProcess(child, false);
+          forceKillTimer = setTimeout(() => {
+            if (!exited) terminateChildProcess(child, true);
+          }, 1500);
+          forceKillTimer.unref?.();
         }, delayMs);
       },
     });
 
     const onAbort = () => {
+      if (exited) return;
+      aborted = true;
       if (gracefulTimer) {
         clearTimeout(gracefulTimer);
         gracefulTimer = null;
       }
-      child.kill('SIGTERM');
+      terminateChildProcess(child, false);
       forceKillTimer = setTimeout(() => {
-        if (!child.killed) child.kill('SIGKILL');
+        if (!exited) terminateChildProcess(child, true);
       }, 1500);
+      forceKillTimer.unref?.();
     };
 
     if (opts.abortSignal) {
@@ -296,21 +343,88 @@ export function spawnLineBuffered(opts: SpawnStreamingOptions): Promise<number> 
     }
 
     child.on('error', (err) => {
+      exited = true;
       if (gracefulTimer) clearTimeout(gracefulTimer);
       if (forceKillTimer) clearTimeout(forceKillTimer);
       opts.abortSignal?.removeEventListener('abort', onAbort);
       reject(err);
     });
 
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
+      exited = true;
       if (gracefulTimer) clearTimeout(gracefulTimer);
       if (forceKillTimer) clearTimeout(forceKillTimer);
       opts.abortSignal?.removeEventListener('abort', onAbort);
       if (stdoutBuf.trim()) opts.onStdoutLine(stdoutBuf);
       if (stderrBuf.trim()) opts.onStderrLine?.(stderrBuf);
-      resolve(gracefullyStopped ? 0 : (code ?? 0));
+      if (gracefullyStopped) {
+        resolve(0);
+      } else if (code !== null) {
+        resolve(code);
+      } else {
+        resolve(aborted || signal ? 143 : 1);
+      }
     });
   });
+}
+
+/**
+ * Resolve additional local directories that headless CLI agents legitimately need to read
+ * (CoveWorker screenshots/uploads and existing built-in/global skill roots), deduplicated
+ * and excluding directories already inside `cwd`.
+ *
+ * Skips host-level default directories when running inside an outer remote sandbox
+ * (`COVE_SANDBOX_PROFILE_PATH`) to preserve sandbox isolation.
+ */
+export function resolveHeadlessAdditionalDirs(options: {
+  cwd?: string;
+  additionalDirs?: string[];
+  extraEnv?: Record<string, string>;
+}): string[] {
+  const outerSandboxed = Boolean(options.extraEnv?.COVE_SANDBOX_PROFILE_PATH);
+  const autoCandidates: string[] = [];
+
+  if (!outerSandboxed) {
+    const dataDir =
+      options.extraEnv?.COVE_DATA_DIR ||
+      process.env.COVE_DATA_DIR ||
+      path.join(os.homedir(), '.coveworker');
+    autoCandidates.push(
+      path.join(dataDir, 'screenshots'),
+      path.join(dataDir, 'uploads')
+    );
+    for (const root of [...getBuiltinSkillRoots(), ...getDefaultGlobalSkillRoots()]) {
+      autoCandidates.push(root.dir);
+    }
+  }
+
+  const resolvedCwd = options.cwd ? path.resolve(options.cwd) : '';
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const maybeAdd = (raw: string, requireExists: boolean) => {
+    if (!raw) return;
+    const resolved = path.resolve(raw);
+    if (seen.has(resolved)) return;
+    if (
+      resolvedCwd &&
+      (resolved === resolvedCwd || resolved.startsWith(resolvedCwd + path.sep))
+    ) {
+      return;
+    }
+    if (requireExists && !fs.existsSync(resolved)) return;
+    seen.add(resolved);
+    out.push(resolved);
+  };
+
+  for (const dir of autoCandidates) {
+    maybeAdd(dir, true);
+  }
+  for (const dir of options.additionalDirs ?? []) {
+    maybeAdd(dir, false);
+  }
+
+  return out;
 }
 
 /** Parse space-separated CLI template flags respecting quoted segments. */

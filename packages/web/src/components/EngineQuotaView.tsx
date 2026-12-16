@@ -77,6 +77,7 @@ export const EngineQuotaView: React.FC = () => {
   } = useCoveStore();
 
   const [checking, setChecking] = useState(false);
+  const [refreshingEngineId, setRefreshingEngineId] = useState<string | null>(null);
   const [addingCli, setAddingCli] = useState(false);
 
   // API-to-CLI profile configurator state
@@ -133,9 +134,31 @@ export const EngineQuotaView: React.FC = () => {
     try {
       await api.checkEngines();
       await refreshEnginesAndQuota();
-      showToast('已完成本机 CLI 引擎自检');
+      showToast('已完成本机 CLI 引擎自检并同步最新模型');
     } finally {
       setChecking(false);
+    }
+  };
+
+  const handleRefreshSingleEngine = async (eng: EngineConfig) => {
+    if (refreshingEngineId) return;
+    setRefreshingEngineId(eng.id);
+    try {
+      const res = await api.refreshEngineModels(eng.id);
+      await refreshEnginesAndQuota();
+      if (res.addedModels.length > 0) {
+        const preview = res.addedModels.slice(0, 3).join('、');
+        const suffix = res.addedModels.length > 3 ? ` 等 ${res.addedModels.length} 个` : '';
+        showToast(
+          `已刷新 ${res.engine.name}：发现新模型 ${preview}${suffix}（共 ${res.engine.availableModels.length} 个）`
+        );
+      } else {
+        showToast(`已同步 ${res.engine.name} 最新模型列表（共 ${res.engine.availableModels.length} 个）`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '刷新模型列表失败');
+    } finally {
+      setRefreshingEngineId(null);
     }
   };
 
@@ -600,14 +623,27 @@ export const EngineQuotaView: React.FC = () => {
                                       </span>
                                     </div>
                                   )}
+                                  {eng.availableModels.length > 0 && (
+                                    <div>
+                                      <span className="text-[var(--cw-text-faint)]">
+                                        可用模型（{eng.availableModels.length}）：
+                                      </span>
+                                      <span className="font-mono break-all text-[var(--cw-text)]">
+                                        {eng.availableModels.slice(0, 8).join(', ')}
+                                        {eng.availableModels.length > 8
+                                          ? ` … 等 ${eng.availableModels.length} 个`
+                                          : ''}
+                                      </span>
+                                    </div>
+                                  )}
                                 </div>
                               }
                             />
                           </div>
 
-                          {caps && (
+                          {(caps || eng.availableModels.length > 0 || (!isRemoteEngine && eng.type !== 'mock')) && (
                             <div className="mt-2 flex flex-wrap gap-1">
-                              {caps.map((cap) => (
+                              {(caps || []).map((cap) => (
                                 <span
                                   key={cap}
                                   className="rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] px-2 py-0.5 text-[10px] text-[var(--cw-text-muted)]"
@@ -619,6 +655,20 @@ export const EngineQuotaView: React.FC = () => {
                                 <span className="rounded-full bg-[var(--cw-card-soft)] px-2 py-0.5 text-[10px] text-[var(--cw-text-faint)]">
                                   {eng.availableModels.length} 个模型
                                 </span>
+                              )}
+                              {!isRemoteEngine && eng.type !== 'mock' && (
+                                <button
+                                  type="button"
+                                  disabled={refreshingEngineId === eng.id}
+                                  onClick={() => void handleRefreshSingleEngine(eng)}
+                                  title={`实时刷新 ${eng.name} 可用模型`}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] px-2 py-0.5 text-[10px] text-[var(--cw-text-muted)] transition hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)] disabled:cursor-wait"
+                                >
+                                  <RefreshCw
+                                    className={`h-2.5 w-2.5 ${refreshingEngineId === eng.id ? 'animate-spin' : ''}`}
+                                  />
+                                  <span>{refreshingEngineId === eng.id ? '刷新中' : '刷新模型'}</span>
+                                </button>
                               )}
                             </div>
                           )}

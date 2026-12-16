@@ -16,6 +16,7 @@ import type {
   RemoteChannelConfig,
   Role,
   Session,
+  SessionReport,
   SkillTier,
   TaskContextCapsule,
   TaskRun,
@@ -66,6 +67,7 @@ export function createDatabase(dbPath: string): DbHandle {
   ensureColumn(db, 'goals', 'acceptance_criteria', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'goals', 'checkpoints', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'goals', 'assessment', 'TEXT');
+  ensureColumn(db, 'decisions', 'session_id', 'TEXT');
   ensureColumn(db, 'sessions', 'archived', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sessions', 'parent_session_id', 'TEXT');
   ensureColumn(db, 'sessions', 'spawn_depth', 'INTEGER NOT NULL DEFAULT 0');
@@ -74,6 +76,35 @@ export function createDatabase(dbPath: string): DbHandle {
   ensureColumn(db, 'task_runs', 'recovery_status', 'TEXT');
   ensureColumn(db, 'task_runs', 'recovery_attempt', 'INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS idx_runs_recovery ON task_runs(recovery_status, started_at);');
+  db.exec(`
+    INSERT OR IGNORE INTO session_reports (
+      id, project_id, target_session_id, source_session_id, goal_id, incident_id,
+      role_id, role_name, kind, title, summary, detail, status, consumed_by_message_id,
+      created_at, read_at
+    )
+    SELECT
+      'rep-inc-' || i.id,
+      i.project_id,
+      s.id,
+      i.session_id,
+      i.goal_id,
+      i.id,
+      i.role_id,
+      i.role_name,
+      CASE WHEN i.severity = 'error' THEN 'error' ELSE 'blocker' END,
+      i.role_name || ' 遇到问题',
+      i.summary,
+      i.detail,
+      CASE WHEN i.status = 'open' THEN 'unread' ELSE 'read' END,
+      NULL,
+      i.created_at,
+      CASE WHEN i.status = 'open' THEN NULL ELSE i.updated_at END
+    FROM pmo_incidents i
+    JOIN sessions s ON s.project_id = i.project_id AND s.pmo_role = 'primary'
+    WHERE NOT EXISTS (
+      SELECT 1 FROM session_reports r WHERE r.incident_id = i.id AND r.target_session_id = s.id
+    );
+  `);
   return db;
 }
 
@@ -220,6 +251,7 @@ export function mapDecisionRow(row: Record<string, unknown>): Decision {
     id: String(row.id),
     projectId: String(row.project_id),
     goalId: (row.goal_id as string | null) ?? null,
+    sessionId: (row.session_id as string | null) ?? null,
     title: String(row.title),
     summary: String(row.summary),
     recommendation: String(row.recommendation),
@@ -391,6 +423,27 @@ export function mapPmoIncidentRow(row: Record<string, unknown>): PmoIncident {
     pmoWokenAt: row.pmo_woken_at != null ? Number(row.pmo_woken_at) : null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
+  };
+}
+
+export function mapSessionReportRow(row: Record<string, unknown>): SessionReport {
+  return {
+    id: String(row.id),
+    projectId: String(row.project_id),
+    targetSessionId: String(row.target_session_id),
+    sourceSessionId: (row.source_session_id as string | null) ?? null,
+    goalId: (row.goal_id as string | null) ?? null,
+    incidentId: (row.incident_id as string | null) ?? null,
+    roleId: (row.role_id as string | null) ?? null,
+    roleName: String(row.role_name),
+    kind: (row.kind as SessionReport['kind']) || 'completion',
+    title: String(row.title),
+    summary: String(row.summary),
+    detail: (row.detail as string | null) ?? null,
+    status: row.status === 'read' ? 'read' : 'unread',
+    consumedByMessageId: (row.consumed_by_message_id as string | null) ?? null,
+    createdAt: Number(row.created_at),
+    readAt: row.read_at != null ? Number(row.read_at) : null,
   };
 }
 

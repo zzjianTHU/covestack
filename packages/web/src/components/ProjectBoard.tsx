@@ -34,9 +34,12 @@ import type {
   Role,
 } from '@coveworker/shared';
 import { api } from '../lib/api';
+import { compareGoalsByOrder, partitionGoalSubagents } from '../lib/goalOrder';
 import { useCoveStore } from '../store/useCoveStore';
 import { DependencyWaveView } from './DependencyWaveView';
+import { GoalStatusIcon } from './GoalStatusIcon';
 import { MascotAvatar } from './MascotAvatar';
+import { EngineBrandIcon, resolveEngineVendor } from './ui/EngineBrandIcon';
 import { GlassSelect } from './ui/GlassSelect';
 
 const LANES: {
@@ -256,9 +259,11 @@ export const ProjectBoard: React.FC = () => {
     sessions,
     activeRuns,
     roles,
+    engines,
     goalActivityByGoalId,
     refreshBoard,
     setActiveDecisionModal,
+    openGoalOverview,
     openTaskCabin,
     selectSession,
     createNewTaskSession,
@@ -322,6 +327,42 @@ export const ProjectBoard: React.FC = () => {
   }, [project?.id, project?.firstPrinciples]);
 
   const roleMap = new Map(roles.map((r) => [r.id, r]));
+  const engineMap = new Map(engines.map((e) => [e.id, e]));
+  const buildRoleOptions = (avatarSize: number) =>
+    roles.map((r) => {
+      const eng = engineMap.get(r.primaryEngineId);
+      const vendor = resolveEngineVendor({
+        id: eng?.id || r.primaryEngineId,
+        type: eng?.type,
+        name: eng?.name,
+        baseUrl: eng?.envVars?.COVE_API_BASE_URL || eng?.binaryPath,
+      });
+      const engineLabel = eng?.name || r.primaryEngineId;
+      return {
+        value: r.id,
+        label: r.name,
+        hint: r.title,
+        subLabel: (
+          <span
+            title={`${r.primaryModel} · ${engineLabel}${r.primaryEffort ? ` (${r.primaryEffort})` : ''}`}
+            className="inline-flex max-w-full items-center gap-1"
+          >
+            <EngineBrandIcon vendor={vendor} size={11} className="shrink-0" />
+            <span className="truncate font-mono text-[10px] text-[var(--cw-text-muted)]">
+              {r.primaryModel}
+            </span>
+            <span className="shrink-0 text-[var(--cw-text-faint)]">·</span>
+            <span className="truncate text-[10px] text-[var(--cw-text-faint)]">
+              {engineLabel}
+            </span>
+          </span>
+        ),
+        icon: (
+          <MascotAvatar avatarKey={r.avatarKey} accentColor={r.accentColor} size={avatarSize} />
+        ),
+        badge: r.permission === 'read_only' ? '只读' : undefined,
+      };
+    });
   const pendingDecisionsByGoal = new Map(
     decisions
       .filter((d) => d.status === 'pending' && d.goalId)
@@ -646,9 +687,12 @@ export const ProjectBoard: React.FC = () => {
               const secGoals = filteredGoals.filter((g) => g.horizon === sec.id);
               const doneCount = secGoals.filter((g) => g.status === 'done').length;
               const sectionDoneOpen = showDone || Boolean(expandedDoneSections[sec.id]);
-              const sortedSecGoals = [...secGoals].sort(
-                (a, b) => getGoalUrgencyRank(a) - getGoalUrgencyRank(b)
-              );
+              const sortedSecGoals = [...secGoals].sort((a, b) => {
+                const doneA = a.status === 'done' ? 1 : 0;
+                const doneB = b.status === 'done' ? 1 : 0;
+                if (doneA !== doneB) return doneA - doneB;
+                return compareGoalsByOrder(a, b);
+              });
               const visibleSecGoals = sectionDoneOpen
                 ? sortedSecGoals
                 : sortedSecGoals.filter((g) => g.status !== 'done');
@@ -687,9 +731,7 @@ export const ProjectBoard: React.FC = () => {
                     <div className="space-y-3">
                       {visibleSecGoals.map((g) => {
                         const isDone = g.status === 'done';
-                        const assigned = g.assignedRoleId ? roleMap.get(g.assignedRoleId) : undefined;
                         const dec = pendingDecisionsByGoal.get(g.id);
-                        const stageIdx = getStageIndex(g.status);
                         const isLiveWorking =
                           g.status === 'developing' ||
                           g.status === 'testing' ||
@@ -699,48 +741,49 @@ export const ProjectBoard: React.FC = () => {
                         const statusInfo = STATUS_BADGE[g.status] || STATUS_BADGE.not_started;
                         const { overviewSess, subSessions, runningRunBySession, stalledRunBySession } =
                           getGoalParticipants(g);
+                        const { primarySubs, olderSubs, nestedByParentId } = partitionGoalSubagents(
+                          subSessions,
+                          undefined,
+                          runningRunBySession
+                        );
                         const leadRunning = Boolean(
-                          (overviewSess &&
+                          overviewSess &&
                             (overviewSess.status === 'running' ||
-                              runningRunBySession.has(overviewSess.id))) ||
-                            (g.runtimeHealth === 'active' && subSessions.length === 0)
+                              runningRunBySession.has(overviewSess.id))
                         );
                         const leadStalled = Boolean(
                           (overviewSess && stalledRunBySession.has(overviewSess.id)) ||
                             g.runtimeHealth === 'stalled'
                         );
+                        const anySubRunning = subSessions.some(
+                          (s) => s.status === 'running' || runningRunBySession.has(s.id)
+                        );
+                        const isAnyWorking = anySubRunning || leadRunning || g.runtimeHealth === 'active';
 
                         return (
                           <div
                             key={g.id}
-                            onClick={() => void openTaskCabin(g.id)}
-                            title="点击直接进入该任务的 Lead 协作会话"
+                            onClick={() => openGoalOverview(g.id)}
+                            title="点击查看任务状态与协同专才"
                             className={`cw-glass cursor-pointer rounded-2xl p-3.5 transition hover:border-[var(--cw-border-strong)] ${
                               isDone ? 'opacity-55 saturate-50 hover:opacity-90' : ''
                             }`}
                           >
                             <div className="flex flex-wrap items-start justify-between gap-3">
                               <div className="flex min-w-0 flex-1 items-start gap-3">
-                                <div className="relative mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center">
-                                  {(leadRunning || leadStalled) && (
+                                <div className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center">
+                                  {(isAnyWorking || leadStalled) && (
                                     <span
-                                      className={`cw-orbital-ring absolute inset-0 rounded-full border-2 ${
+                                      className={`cw-orbital-ring absolute inset-0 rounded-xl border-2 ${
                                         leadStalled ? 'border-amber-400' : 'border-emerald-400'
                                       }`}
                                     />
                                   )}
-                                  {assigned ? (
-                                    <MascotAvatar
-                                      avatarKey={assigned.avatarKey}
-                                      accentColor={assigned.accentColor}
-                                      size={36}
-                                      working={leadRunning}
-                                    />
-                                  ) : (
-                                    <div className="flex h-9 w-9 items-center justify-center rounded-full border border-dashed border-[var(--cw-border-strong)] text-[10px] text-[var(--cw-text-faint)]">
-                                      待派
-                                    </div>
-                                  )}
+                                  <GoalStatusIcon
+                                    goal={g}
+                                    isWorking={isAnyWorking}
+                                    size="md"
+                                  />
                                 </div>
 
                                 <div className="min-w-0 flex-1">
@@ -763,35 +806,33 @@ export const ProjectBoard: React.FC = () => {
                                     )}
                                   </div>
 
-                                  {/* Dynamic Multi-Genie Collaboration Status Bar */}
+                                  {/* Dynamic Multi-Genie Collaboration Status Bar (active + latest per role only; older folded) */}
                                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                    {assigned && (
+                                    {overviewSess && (leadRunning || leadStalled) && (
                                       <button
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           void openTaskCabin(g.id);
                                         }}
-                                        title={`点击直达 Lead「${assigned.name}」会话`}
+                                        title="点击进入任务对话"
                                         className="inline-flex items-center gap-1.5 rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface)] px-2 py-0.5 text-[11px] text-[var(--cw-text)] transition hover:border-[var(--cw-border-strong)]"
                                       >
                                         <span
                                           className={`h-1.5 w-1.5 rounded-full ${
                                             leadStalled
                                               ? 'bg-amber-400'
-                                              : leadRunning
-                                                ? 'animate-pulse bg-emerald-400'
-                                                : 'bg-slate-400/60'
+                                              : 'animate-pulse bg-emerald-400'
                                           }`}
                                         />
-                                        <span>Lead · {assigned.name}</span>
+                                        <span>任务对话</span>
                                         <span className="text-[10px] text-[var(--cw-text-faint)]">
-                                          {leadStalled ? '停滞' : leadRunning ? '执行中' : '待命'}
+                                          {leadStalled ? '停滞' : '执行中'}
                                         </span>
                                       </button>
                                     )}
 
-                                    {subSessions.map((sub) => {
+                                    {primarySubs.map((sub) => {
                                       const subRole = roleMap.get(sub.roleId);
                                       const subName =
                                         subRole?.name ||
@@ -800,6 +841,7 @@ export const ProjectBoard: React.FC = () => {
                                       const subRunning =
                                         sub.status === 'running' || runningRunBySession.has(sub.id);
                                       const subStalled = stalledRunBySession.has(sub.id);
+                                      const nestedCount = nestedByParentId.get(sub.id)?.length ?? 0;
                                       return (
                                         <button
                                           key={sub.id}
@@ -809,7 +851,11 @@ export const ProjectBoard: React.FC = () => {
                                             void selectSession(sub.id);
                                           }}
                                           title={`点击直达「${subName}」专属子会话`}
-                                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--cw-border)] bg-[var(--cw-surface-hover)] px-2 py-0.5 text-[11px] text-[var(--cw-text-muted)] transition hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)]"
+                                          className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition ${
+                                            subRunning
+                                              ? 'border-emerald-500/35 bg-emerald-500/10 text-[var(--cw-text)]'
+                                              : 'border-[var(--cw-border)] bg-[var(--cw-surface-hover)] text-[var(--cw-text-muted)] hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)]'
+                                          }`}
                                         >
                                           {subRole && (
                                             <MascotAvatar
@@ -829,6 +875,11 @@ export const ProjectBoard: React.FC = () => {
                                             }`}
                                           />
                                           <span>{subName}</span>
+                                          {nestedCount > 0 && (
+                                            <span className="rounded-full bg-blue-500/15 px-1 text-[9.5px] font-medium text-blue-400">
+                                              协同 {nestedCount}
+                                            </span>
+                                          )}
                                           {!subRole && (
                                             <span className="text-[9.5px] text-amber-400">临时</span>
                                           )}
@@ -838,6 +889,21 @@ export const ProjectBoard: React.FC = () => {
                                         </button>
                                       );
                                     })}
+
+                                    {olderSubs.length > 0 && (
+                                      <span
+                                        title={`已收起 ${olderSubs.length} 条历史子会话，点击任务卡片可展开`}
+                                        className="inline-flex items-center rounded-full border border-dashed border-[var(--cw-border)] px-2 py-0.5 text-[10px] text-[var(--cw-text-faint)]"
+                                      >
+                                        +{olderSubs.length} 历史
+                                      </span>
+                                    )}
+
+                                    {primarySubs.length === 0 && !leadRunning && !leadStalled && (
+                                      <span className="text-[11px] text-[var(--cw-text-faint)]">
+                                        {isDone ? '已收口' : '待 PMO 派单'}
+                                      </span>
+                                    )}
                                   </div>
 
                                   {isLiveWorking && liveActivity && (
@@ -936,7 +1002,9 @@ export const ProjectBoard: React.FC = () => {
         <div className="flex-1 overflow-x-auto overflow-y-auto px-6 py-5">
           <div className="grid min-w-[1260px] grid-cols-6 gap-3.5">
             {LANES.map((lane) => {
-              const laneGoals = filteredGoals.filter((g) => lane.statuses.includes(g.status));
+              const laneGoals = filteredGoals
+                .filter((g) => lane.statuses.includes(g.status))
+                .sort(compareGoalsByOrder);
               if (lane.id === 'done' && !showDone) {
                 return (
                   <button
@@ -970,20 +1038,32 @@ export const ProjectBoard: React.FC = () => {
                       </div>
                     ) : (
                       laneGoals.map((g) => {
-                        const assigned = g.assignedRoleId ? roleMap.get(g.assignedRoleId) : undefined;
                         const dec = pendingDecisionsByGoal.get(g.id);
+                        const { subSessions, runningRunBySession } = getGoalParticipants(g);
+                        const { primarySubs } = partitionGoalSubagents(
+                          subSessions,
+                          undefined,
+                          runningRunBySession
+                        );
+                        const workingCount = subSessions.filter(
+                          (s) => s.status === 'running' || runningRunBySession.has(s.id)
+                        ).length;
+                        const isCardWorking = workingCount > 0 || g.runtimeHealth === 'active';
                         return (
                           <div
                             key={g.id}
-                            onClick={() => void openTaskCabin(g.id)}
-                            title="点击直达该任务的 Lead 会话"
+                            onClick={() => openGoalOverview(g.id)}
+                            title="点击查看任务状态与协同专才"
                             className={`cursor-pointer rounded-xl border border-[var(--cw-border)] bg-[var(--cw-bg)]/45 p-3 transition hover:border-[var(--cw-border-strong)] ${
                               g.status === 'done' ? 'opacity-55 saturate-50 hover:opacity-90' : ''
                             }`}
                           >
                             <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                              <span className="whitespace-nowrap rounded bg-[var(--cw-surface-hover)] px-1.5 py-0.5 text-[var(--cw-text-muted)]">
-                                {HORIZON_LABEL[g.horizon]}
+                              <span className="inline-flex items-center gap-1.5">
+                                <GoalStatusIcon goal={g} isWorking={isCardWorking} size="sm" />
+                                <span className="whitespace-nowrap rounded bg-[var(--cw-surface-hover)] px-1.5 py-0.5 text-[var(--cw-text-muted)]">
+                                  {HORIZON_LABEL[g.horizon]}
+                                </span>
                               </span>
                               <div className="flex items-center gap-1">
                                 <button
@@ -996,10 +1076,10 @@ export const ProjectBoard: React.FC = () => {
                                 >
                                   任务单
                                 </button>
-                                {g.runtimeHealth === 'active' && (
+                                {isCardWorking && (
                                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-medium text-emerald-400">
                                     <Activity className="h-2.5 w-2.5 animate-pulse" />
-                                    运行中
+                                    {workingCount > 0 ? `${workingCount} 执行中` : '运行中'}
                                   </span>
                                 )}
                               </div>
@@ -1008,19 +1088,30 @@ export const ProjectBoard: React.FC = () => {
                             <div className="text-[12.5px] leading-snug font-medium">{g.title}</div>
 
                             <div className="mt-2.5 flex items-center justify-between gap-1.5 pt-1">
-                              {assigned ? (
+                              {primarySubs.length > 0 ? (
                                 <span className="inline-flex min-w-0 items-center gap-1 text-[11px] text-[var(--cw-text-muted)]">
-                                  <MascotAvatar
-                                    avatarKey={assigned.avatarKey}
-                                    accentColor={assigned.accentColor}
-                                    size={18}
-                                    working={g.runtimeHealth === 'active'}
-                                  />
-                                  <span className="truncate whitespace-nowrap">{assigned.name}</span>
+                                  {primarySubs.slice(0, 3).map((sub) => {
+                                    const sr = roleMap.get(sub.roleId);
+                                    if (!sr) return null;
+                                    const subWorking =
+                                      sub.status === 'running' || runningRunBySession.has(sub.id);
+                                    return (
+                                      <MascotAvatar
+                                        key={sub.id}
+                                        avatarKey={sr.avatarKey}
+                                        accentColor={sr.accentColor}
+                                        size={16}
+                                        working={subWorking}
+                                      />
+                                    );
+                                  })}
+                                  <span className="truncate whitespace-nowrap text-[10.5px]">
+                                    {primarySubs.length} 位专才
+                                  </span>
                                 </span>
                               ) : (
                                 <span className="whitespace-nowrap text-[10.5px] text-[var(--cw-text-faint)]">
-                                  未指派
+                                  {g.status === 'done' ? '已收口' : '待派单'}
                                 </span>
                               )}
 
@@ -1054,7 +1145,7 @@ export const ProjectBoard: React.FC = () => {
           goals={showDone ? filteredGoals : filteredGoals.filter((g) => g.status !== 'done')}
           dependencies={dependencies}
           roles={roles}
-          onOpenTaskCabin={(goalId) => void openTaskCabin(goalId)}
+          onOpenTaskCabin={(goalId) => openGoalOverview(goalId)}
           onOpenTaskSheet={(goal) => {
             setNewDepFromId('');
             setSelectedGoal(goal);
@@ -1491,6 +1582,7 @@ export const ProjectBoard: React.FC = () => {
                 <label className="mb-1 block text-[var(--cw-text-muted)]">默认负责 Genie</label>
                 <GlassSelect
                   className="w-full"
+                  menuMinWidth={260}
                   value={selectedGoal.assignedRoleId || ''}
                   onChange={async (val) => {
                     const updated = await api.updateGoal(selectedGoal.id, {
@@ -1499,20 +1591,7 @@ export const ProjectBoard: React.FC = () => {
                     setSelectedGoal(updated);
                     await refreshBoard();
                   }}
-                  options={[
-                    { value: '', label: '暂未指派' },
-                    ...roles.map((r) => ({
-                      value: r.id,
-                      label: r.name,
-                      icon: (
-                        <MascotAvatar
-                          avatarKey={r.avatarKey}
-                          accentColor={r.accentColor}
-                          size={16}
-                        />
-                      ),
-                    })),
-                  ]}
+                  options={[{ value: '', label: '暂未指派' }, ...buildRoleOptions(16)]}
                 />
               </div>
             </div>
@@ -1536,6 +1615,7 @@ export const ProjectBoard: React.FC = () => {
                     <GlassSelect
                       className="w-full"
                       size="sm"
+                      menuMinWidth={256}
                       value={selectedGoal.stageAssignments?.[stage.key] || ''}
                       onChange={async (val) => {
                         const nextStages = {
@@ -1548,20 +1628,7 @@ export const ProjectBoard: React.FC = () => {
                         setSelectedGoal(updated);
                         await refreshBoard();
                       }}
-                      options={[
-                        { value: '', label: '沿用默认 / 待定' },
-                        ...roles.map((r) => ({
-                          value: r.id,
-                          label: r.name,
-                          icon: (
-                            <MascotAvatar
-                              avatarKey={r.avatarKey}
-                              accentColor={r.accentColor}
-                              size={14}
-                            />
-                          ),
-                        })),
-                      ]}
+                      options={[{ value: '', label: '沿用默认 / 待定' }, ...buildRoleOptions(14)]}
                     />
                   </div>
                 ))}

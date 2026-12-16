@@ -6,12 +6,37 @@ import type { SubagentTraceInfo } from '@coveworker/shared';
 import {
   detectRateLimitMessage,
   resolveBinary,
+  resolveHeadlessAdditionalDirs,
   runQuickProbe,
   spawnLineBuffered,
   type AdapterHealthResult,
   type AdapterRunOptions,
   type CliAdapter,
 } from './base.js';
+
+const CLAUDE_READ_ONLY_ALLOWED_TOOLS = [
+  'Read',
+  'Glob',
+  'Grep',
+  'WebFetch',
+  'WebSearch',
+  'Bash(rg *)',
+  'Bash(grep *)',
+  'Bash(find *)',
+  'Bash(ls*)',
+  'Bash(pwd)',
+  'Bash(cat *)',
+  'Bash(head *)',
+  'Bash(tail *)',
+  'Bash(wc *)',
+  'Bash(tree*)',
+  'Bash(git status*)',
+  'Bash(git diff*)',
+  'Bash(git log*)',
+  'Bash(git show*)',
+  'Bash(git branch*)',
+  'Bash(git rev-parse*)',
+] as const;
 
 export function buildClaudeRunArgs(options: AdapterRunOptions): string[] {
   const args: string[] = [
@@ -41,20 +66,35 @@ export function buildClaudeRunArgs(options: AdapterRunOptions): string[] {
     args.push('--resume', options.resumeSessionId);
   }
 
-  if (options.mcpConfigPath) {
-    args.push('--mcp-config', options.mcpConfigPath);
-    if (options.permissionPreset !== 'skip_confirm') {
-      // Place before --permission-mode so Commander's variadic --allowedTools terminates cleanly.
-      args.push('--allowedTools', 'mcp__coveworker__*');
-    }
+  const additionalDirs = resolveHeadlessAdditionalDirs({
+    cwd: options.cwd,
+    additionalDirs: options.additionalDirs,
+    extraEnv: options.engine.envVars,
+  });
+  for (const dir of additionalDirs) {
+    // Place before non-variadic flags so Commander's variadic --add-dir terminates cleanly.
+    args.push('--add-dir', dir);
   }
 
-  if (options.permission === 'read_only' || options.permissionPreset === 'read_only') {
+  if (options.mcpConfigPath) {
+    args.push('--mcp-config', options.mcpConfigPath);
+  }
+
+  const isReadOnly =
+    options.permission === 'read_only' || options.permissionPreset === 'read_only';
+  if (isReadOnly) {
+    const readOnlyAllowed = [
+      ...(options.mcpConfigPath ? ['mcp__coveworker__*'] : []),
+      ...CLAUDE_READ_ONLY_ALLOWED_TOOLS,
+    ];
+    // Place before --permission-mode so Commander's variadic --allowedTools terminates cleanly.
+    args.push('--allowedTools', ...readOnlyAllowed);
     args.push('--permission-mode', 'plan');
-  } else if (options.permissionPreset === 'skip_confirm') {
-    args.push('--dangerously-skip-permissions');
   } else {
-    args.push('--permission-mode', 'acceptEdits');
+    // Headless execution has no interactive terminal for CLI approval dialogs;
+    // bypass interactive prompts for write-enabled roles (aligned with Gemini/agy),
+    // while CoveWorker enforces worktree isolation, DB guards, and human decision cards.
+    args.push('--dangerously-skip-permissions');
   }
 
   return args;
@@ -133,7 +173,7 @@ export class ClaudeAdapter implements CliAdapter {
 
     let tempMcpConfigPath: string | null = null;
     let effectiveOptions = options;
-    if (!options.mcpConfigPath && options.mcpHttpUrl) {
+    if (options.mcpHttpUrl) {
       tempMcpConfigPath = path.join(os.tmpdir(), `cove-claude-mcp-${randomUUID().slice(0, 8)}.json`);
       fs.writeFileSync(
         tempMcpConfigPath,
@@ -164,7 +204,7 @@ export class ClaudeAdapter implements CliAdapter {
       binary: bin,
       args,
       cwd: options.cwd,
-      extraEnv: options.engine.envVars,
+      extraEnv: { ...(options.mcpEnv || {}), ...(options.engine.envVars || {}) },
       abortSignal: options.abortSignal,
       onStdoutLine: (line) => {
         let parsed: Record<string, unknown> | null = null;

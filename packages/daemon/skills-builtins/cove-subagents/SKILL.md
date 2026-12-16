@@ -12,8 +12,9 @@ description: Subagent 派遣、物理工作区并发、异步扇出、上下文�
 - **`facts_only`（默认 · 省冷启动）**：自动附带当前 Goal 的 **Task Context Capsule 事实层**（关键文件映射 `fileMap`、已验证命令 `verifiedCommands`、客观结论 `factsLayer`），不传主观草稿 `handoffLayer`。既省下重复探索，又守住客观底线。
 - **`handoff`（顺延交接）**：同方向接力（如前端接力微调、排障接力修复）时携带 `handoffLayer` 完整上下文。
 
-## 2. 及时沉淀「任务上下文胶囊」与按需读产物
-- 摸清模块结构、接口路径、调研出处或跑通关键测试后，立即调用 `context_publish` 更新 `fileMap`、`verifiedCommands` 与 `factsLayer`；需要查看已有胶囊时调 `context_read`。
+## 2. 及时沉淀「任务上下文胶囊」与「项目领域记忆卡」
+- **单任务胶囊**：摸清本任务模块结构、接口路径、调研出处或跑通关键测试后，调用 `context_publish` 更新 `fileMap`、`verifiedCommands` 与 `factsLayer`；需要查看已有胶囊时调 `context_read`。
+- **跨任务领域记忆卡（按需顺手更新）**：仅当你本轮新摸清了**可跨任务复用**的核心入口路径、实测构建/测试命令或真实踩坑（如环境/沙箱工具限制、构建前置依赖），或发现自动注入的领域记忆卡中有过时路径时，顺手调用 `context_publish(scope="domain", domain="frontend|backend|qa|infra|general", ...)` 精炼整理更新；常规小改动无需额外调用。
 - 长输出请查阅折叠锚点 `#art-xxx` 并按需调 `artifact_read(artifactId)`，不要在对话里全文复制大段日志。
 
 ## 3. 工作区隔离、真并发与 GUI 互斥（`workspaceMode` & `wait`）

@@ -171,6 +171,7 @@ export interface Decision {
   id: string;
   projectId: string;
   goalId?: string | null;
+  sessionId?: string | null;
   title: string;
   summary: string;
   recommendation: string;
@@ -294,6 +295,93 @@ export interface TaskContextCapsule {
   verifiedCommands: string[];
   updatedBySessionId?: string | null;
   updatedAt: number;
+}
+
+export type SessionReportKind = 'completion' | 'blocker' | 'error' | 'info';
+export type SessionReportStatus = 'unread' | 'read';
+
+export interface SessionReport {
+  id: string;
+  projectId: string;
+  targetSessionId: string;
+  sourceSessionId?: string | null;
+  goalId?: string | null;
+  incidentId?: string | null;
+  roleId?: string | null;
+  roleName: string;
+  kind: SessionReportKind;
+  title: string;
+  summary: string;
+  detail?: string | null;
+  status: SessionReportStatus;
+  consumedByMessageId?: string | null;
+  createdAt: number;
+  readAt?: number | null;
+}
+
+export type GoalCommEventKind =
+  | 'spawn'
+  | 'followup'
+  | 'reply'
+  | 'completion'
+  | 'progress'
+  | 'blocker'
+  | 'error';
+
+export interface GoalCommNode {
+  sessionId: string;
+  roleId: string;
+  roleName: string;
+  avatarKey: string;
+  accentColor: string;
+  pmoRole: PmoSessionRole;
+  title: string;
+  status: SessionStatus;
+  archived: boolean;
+  parentSessionId?: string | null;
+  spawnDepth: number;
+  isPrimaryPmo: boolean;
+  sessionCount?: number;
+}
+
+export interface GoalCommEvent {
+  id: string;
+  fromSessionId: string;
+  toSessionId: string;
+  kind: GoalCommEventKind;
+  label: string;
+  summary: string;
+  createdAt: number;
+}
+
+export interface GoalCommsGraph {
+  goalId: string;
+  nodes: GoalCommNode[];
+  events: GoalCommEvent[];
+}
+
+export type MemoryDomain = 'frontend' | 'backend' | 'qa' | 'infra' | 'general';
+
+export interface ProjectDomainMemory {
+  projectId: string;
+  domain: MemoryDomain;
+  architecture: string;
+  keyFiles: string[];
+  verifiedCommands: string[];
+  pitfalls: string[];
+  updatedBySessionId?: string | null;
+  updatedByRole?: string | null;
+  updatedAt: number;
+}
+
+export interface ConsumedReportRef {
+  id: string;
+  roleName: string;
+  kind: SessionReportKind;
+  title: string;
+  summary: string;
+  sourceSessionId?: string | null;
+  goalId?: string | null;
 }
 
 export interface QuestionOptionItem {
@@ -453,6 +541,7 @@ export interface ProjectBoardSnapshot {
   worktrees: WorktreeRecord[];
   activeRuns: TaskRun[];
   openIncidents?: PmoIncident[];
+  unreadReportCounts?: Record<string, number>;
 }
 
 export interface DbGuardFinding {
@@ -578,6 +667,19 @@ export interface ChatAttachment {
   mimeType: string;
   size: number;
   isImage: boolean;
+}
+
+export interface QueuedChatMessage {
+  id: string;
+  sessionId: string;
+  content: string;
+  roleId?: string;
+  modelOverride?: string;
+  effortOverride?: string;
+  permissionPreset?: 'auto' | 'skip_confirm' | 'read_only';
+  goalId?: string;
+  attachments?: ChatAttachment[];
+  createdAt: number;
 }
 
 export type AppUpdatePhase =

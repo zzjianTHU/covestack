@@ -10,7 +10,7 @@ import type {
   Project,
   RemoteHostedJobInfo,
 } from '@coveworker/shared';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRelayServer, type RelayServerHandle } from '../../relay/src/server.js';
 import { createDaemonRuntime, type DaemonRuntime } from '../src/api/server.js';
 import type { DaemonPaths } from '../src/config.js';
@@ -20,9 +20,12 @@ import { writeTempSandboxProfile } from '../src/relay/sandbox.js';
 const execFileAsync = promisify(execFile);
 const tempDirs: string[] = [];
 
+const prevAllowGenericFriend = process.env.COVE_ALLOW_GENERIC_FRIEND;
+
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
+  tempDirs.push(`${dir}-runtime`);
   return dir;
 }
 
@@ -79,7 +82,16 @@ if (mode === 'slow') {
   return scriptPath;
 }
 
+beforeAll(() => {
+  process.env.COVE_ALLOW_GENERIC_FRIEND = '1';
+});
+
 afterAll(() => {
+  if (prevAllowGenericFriend === undefined) {
+    delete process.env.COVE_ALLOW_GENERIC_FRIEND;
+  } else {
+    process.env.COVE_ALLOW_GENERIC_FRIEND = prevAllowGenericFriend;
+  }
   for (const dir of tempDirs) {
     fs.rmSync(dir, { recursive: true, force: true });
   }

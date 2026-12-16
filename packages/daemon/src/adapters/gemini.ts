@@ -5,6 +5,7 @@ import { invalidateDarwinProxyCache } from '../config.js';
 import {
   detectRateLimitMessage,
   resolveBinary,
+  resolveHeadlessAdditionalDirs,
   runQuickProbe,
   spawnLineBuffered,
   type AdapterHealthResult,
@@ -41,7 +42,8 @@ export function formatAgyAuthError(bin: string, rawError: string): string {
 }
 
 function isAgyBinary(bin: string): boolean {
-  return path.basename(bin).toLowerCase() === 'agy';
+  const base = path.basename(bin).toLowerCase();
+  return base === 'agy' || base === 'agy.exe' || base === 'agy.cmd' || base === 'agy.bat';
 }
 
 function cleanSnippet(value: unknown, cwd: string, maxLen = 140): string {
@@ -507,6 +509,14 @@ export class GeminiAdapter implements CliAdapter {
       if (options.cwd) {
         args.push('--add-dir', options.cwd);
       }
+      const additionalDirs = resolveHeadlessAdditionalDirs({
+        cwd: options.cwd,
+        additionalDirs: options.additionalDirs,
+        extraEnv: options.engine.envVars,
+      });
+      for (const dir of additionalDirs) {
+        args.push('--add-dir', dir);
+      }
       if (appendEffortFlag) {
         args.push('--effort', effort);
       }
@@ -525,7 +535,7 @@ export class GeminiAdapter implements CliAdapter {
         args.push('--conversation', resumeSessionId);
       }
 
-      if (options.mcpHttpUrl) {
+      if (options.mcpHttpUrl && options.engine.envVars?.COVE_DISABLE_GLOBAL_MCP_MUTATION !== '1') {
         await this.ensureAgyHttpMcp(bin, options.mcpHttpUrl, options.engine.envVars);
       }
 

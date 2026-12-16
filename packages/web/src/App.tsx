@@ -7,6 +7,7 @@ import { ChatWorkspace } from './components/ChatWorkspace';
 import { DecisionModal } from './components/DecisionModal';
 import { DeliveryProfileView } from './components/DeliveryProfileView';
 import { EngineQuotaView } from './components/EngineQuotaView';
+import { GoalStatusView } from './components/GoalStatusView';
 import { HostedJobSpectator } from './components/HostedJobSpectator';
 import { IdeaInbox } from './components/IdeaInbox';
 import { MobilePwaShell } from './components/MobilePwaShell';
@@ -15,6 +16,7 @@ import { PairConnectModal } from './components/PairConnectModal';
 import { ProjectBoard } from './components/ProjectBoard';
 import { ProjectTopBar } from './components/ProjectTopBar';
 import { RemoteRelayView } from './components/RemoteRelayView';
+import { ReportInboxPane } from './components/ReportInboxPane';
 import { RightContextPane } from './components/RightContextPane';
 import { RoleBadgeWall } from './components/RoleBadgeWall';
 import { Sidebar } from './components/Sidebar';
@@ -42,6 +44,7 @@ export const App: React.FC = () => {
     surfaceStyle,
     activeNav,
     setActiveNav,
+    activeGoalOverviewId,
     sessions,
     scratchSessions,
     projects,
@@ -136,7 +139,7 @@ export const App: React.FC = () => {
       {isTauriDesktop && (
         <div
           data-tauri-drag-region
-          className="fixed top-0 right-28 left-20 z-30 h-7 select-none"
+          className="fixed top-0 left-20 z-30 h-7 w-[188px] select-none"
         />
       )}
 
@@ -151,12 +154,16 @@ export const App: React.FC = () => {
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <ProjectTopBar />
               <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                {activeNav === 'chat' && (
-                  <>
-                    <ChatWorkspace />
-                    <RightContextPane />
-                  </>
-                )}
+                {activeNav === 'chat' &&
+                  (activeGoalOverviewId ? (
+                    <GoalStatusView goalId={activeGoalOverviewId} />
+                  ) : (
+                    <>
+                      <ChatWorkspace />
+                      <ReportInboxPane />
+                      <RightContextPane />
+                    </>
+                  ))}
                 {activeNav === 'board' && (
                   <div className="min-w-0 flex-1 overflow-hidden">
                     <ProjectBoard />

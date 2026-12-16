@@ -53,9 +53,88 @@ const CodeBlock: React.FC<{
   );
 };
 
+const InlineCode: React.FC<React.HTMLAttributes<HTMLElement>> = ({
+  children,
+  className,
+  ...props
+}) => (
+  <code
+    {...props}
+    className={`rounded-md border border-[var(--cw-border)] bg-[var(--cw-card-soft)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--cw-inline-code)] ${className || ''}`}
+  >
+    {children}
+  </code>
+);
+
+const BR_TAG_RE = /<br\s*\/?>/gi;
+
+function renderWithLineBreaks(node: React.ReactNode, keyPrefix = 'br'): React.ReactNode {
+  if (typeof node === 'string') {
+    if (!BR_TAG_RE.test(node)) return node;
+    BR_TAG_RE.lastIndex = 0;
+    const parts = node.split(BR_TAG_RE);
+    const out: React.ReactNode[] = [];
+    parts.forEach((part, idx) => {
+      if (part) out.push(part);
+      if (idx < parts.length - 1) {
+        out.push(<br key={`${keyPrefix}-${idx}`} />);
+      }
+    });
+    return out;
+  }
+  if (Array.isArray(node)) {
+    return node.map((child, idx) => (
+      <React.Fragment key={`${keyPrefix}-a-${idx}`}>
+        {renderWithLineBreaks(child, `${keyPrefix}-${idx}`)}
+      </React.Fragment>
+    ));
+  }
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    // Never transform literal <br> inside code blocks or inline code spans
+    if (
+      node.type === 'code' ||
+      node.type === 'pre' ||
+      node.type === InlineCode ||
+      node.type === CodeBlock
+    ) {
+      return node;
+    }
+    if (node.props && node.props.children !== undefined) {
+      const nextChildren = renderWithLineBreaks(node.props.children, `${keyPrefix}-e`);
+      if (nextChildren !== node.props.children) {
+        return React.cloneElement(node, undefined, nextChildren);
+      }
+    }
+  }
+  return node;
+}
+
+function extractPlainTextLength(node: React.ReactNode): number {
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node).replace(BR_TAG_RE, ' ').trim().length;
+  }
+  if (Array.isArray(node)) {
+    return node.reduce((sum, item) => sum + extractPlainTextLength(item), 0);
+  }
+  if (React.isValidElement<{ children?: React.ReactNode }>(node) && node.props?.children) {
+    return extractPlainTextLength(node.props.children);
+  }
+  return 0;
+}
+
+function resolveTableCellWidthClass(children: React.ReactNode): string {
+  const len = extractPlainTextLength(children);
+  if (len <= 10) return 'min-w-[84px] whitespace-nowrap';
+  if (len <= 36) return 'min-w-[160px] max-w-[260px]';
+  if (len <= 110) return 'min-w-[220px] max-w-[340px]';
+  return 'min-w-[300px] max-w-[460px]';
+}
+
 export const MarkdownContent: React.FC<MarkdownContentProps> = ({ content, className = '' }) => {
   return (
-    <div className={`cw-markdown text-[13.5px] leading-[1.72] text-[var(--cw-text)] ${className}`}>
+    <div
+      className={`cw-markdown min-w-0 max-w-full text-[13.5px] leading-[1.72] text-[var(--cw-text)] ${className}`}
+    >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -76,7 +155,7 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ content, class
           ),
           p: ({ children }) => (
             <p className="my-2.5 leading-[1.72] text-[var(--cw-text)] first:mt-0 last:mb-0">
-              {children}
+              {renderWithLineBreaks(children, 'p')}
             </p>
           ),
           ul: ({ children }) => (
@@ -89,7 +168,9 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ content, class
               {children}
             </ol>
           ),
-          li: ({ children }) => <li className="leading-[1.68]">{children}</li>,
+          li: ({ children }) => (
+            <li className="leading-[1.68]">{renderWithLineBreaks(children, 'li')}</li>
+          ),
           blockquote: ({ children }) => (
             <blockquote className="my-3 rounded-r-xl border-l-[3px] border-sky-400/65 bg-[var(--cw-card-soft)] px-3.5 py-2.5 text-[13px] text-[var(--cw-text-muted)]">
               {children}
@@ -110,8 +191,10 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ content, class
             <strong className="font-semibold text-[var(--cw-text)]">{children}</strong>
           ),
           table: ({ children }) => (
-            <div className="my-3.5 overflow-x-auto rounded-2xl border border-[var(--cw-border)] bg-[var(--cw-surface)]/65">
-              <table className="w-full border-collapse text-left text-[12.5px]">{children}</table>
+            <div className="my-3.5 max-w-full overflow-x-auto rounded-2xl border border-[var(--cw-border)] bg-[var(--cw-surface)]/65">
+              <table className="w-max min-w-full border-collapse text-left text-[12.5px]">
+                {children}
+              </table>
             </div>
           ),
           thead: ({ children }) => (
@@ -126,13 +209,15 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ content, class
             <tr className="transition-colors hover:bg-[var(--cw-surface-hover)]/60">{children}</tr>
           ),
           th: ({ children }) => (
-            <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap text-[var(--cw-text-muted)]">
-              {children}
+            <th className="px-4 py-2.5 font-semibold whitespace-nowrap text-[var(--cw-text-muted)]">
+              {renderWithLineBreaks(children, 'th')}
             </th>
           ),
           td: ({ children }) => (
-            <td className="px-3.5 py-2.5 align-top leading-relaxed text-[var(--cw-text)]">
-              {children}
+            <td
+              className={`px-4 py-3 align-top leading-[1.68] break-words text-[var(--cw-text)] ${resolveTableCellWidthClass(children)}`}
+            >
+              {renderWithLineBreaks(children, 'td')}
             </td>
           ),
           pre: ({ children }) => <>{children}</>,
@@ -143,14 +228,7 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ content, class
             if (isBlock) {
               return <CodeBlock language={match?.[1]} code={rawText} />;
             }
-            return (
-              <code
-                {...props}
-                className="rounded-md border border-[var(--cw-border)] bg-[var(--cw-card-soft)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--cw-inline-code)]"
-              >
-                {children}
-              </code>
-            );
+            return <InlineCode {...props}>{children}</InlineCode>;
           },
         }}
       >

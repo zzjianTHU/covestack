@@ -207,6 +207,17 @@ export const UpdateTaskCapsuleSchema = z.object({
   updatedBySessionId: z.string().nullable().optional(),
 });
 
+export const MemoryDomainSchema = z.enum(['frontend', 'backend', 'qa', 'infra', 'general']);
+
+export const UpdateDomainMemorySchema = z.object({
+  architecture: z.string().optional(),
+  keyFiles: z.array(z.string()).optional(),
+  verifiedCommands: z.array(z.string()).optional(),
+  pitfalls: z.array(z.string()).optional(),
+  updatedBySessionId: z.string().nullable().optional(),
+  updatedByRole: z.string().nullable().optional(),
+});
+
 export const SpawnSubagentSchema = z.object({
   projectId: z.string().min(1),
   parentSessionId: z.string().min(1),
@@ -220,7 +231,7 @@ export const SpawnSubagentSchema = z.object({
   model: z.string().min(1).optional(),
   effort: z.string().min(1).optional(),
   permission: z.enum(['read_only', 'worktree_write', 'full_write']).optional(),
-  workspaceMode: z.enum(['inherit', 'shared_worktree', 'isolated_worktree']).default('inherit'),
+  workspaceMode: z.enum(['inherit', 'shared_worktree', 'isolated_worktree']).optional(),
   contextMode: z.enum(['isolated', 'facts_only', 'handoff']).default('facts_only'),
   wait: z.boolean().default(true),
 });
@@ -228,6 +239,9 @@ export const SpawnSubagentSchema = z.object({
 export const SendSubagentSchema = z.object({
   content: z.string().min(1),
   parentSessionId: z.string().optional(),
+  engineId: z.string().optional(),
+  model: z.string().optional(),
+  effort: z.string().optional(),
   wait: z.boolean().default(true),
 });
 

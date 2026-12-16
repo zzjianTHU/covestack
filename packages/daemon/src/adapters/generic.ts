@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   detectRateLimitMessage,
   resolveBinary,
+  resolveHeadlessAdditionalDirs,
   runQuickProbe,
   splitArgsTemplate,
   spawnLineBuffered,
@@ -147,11 +148,7 @@ export class GenericCliAdapter implements CliAdapter {
       if (modelNum !== null) {
         args.push('-m', modelNum);
       }
-      const permMode = isReadOnly
-        ? 'plan'
-        : options.permissionPreset === 'skip_confirm'
-          ? 'unsafeBypassPermissions'
-          : 'acceptEdits';
+      const permMode = isReadOnly ? 'plan' : 'unsafeBypassPermissions';
       args.push('--permission-mode', permMode);
       if (options.mcpEnv && Object.keys(options.mcpEnv).length > 0) {
         args.push('--mcp-context', JSON.stringify(options.mcpEnv));
@@ -165,6 +162,11 @@ export class GenericCliAdapter implements CliAdapter {
         : options.permissionPreset === 'skip_confirm'
           ? 'danger-full-access'
           : 'workspace-write';
+      const additionalDirs = resolveHeadlessAdditionalDirs({
+        cwd: options.cwd,
+        additionalDirs: options.additionalDirs,
+        extraEnv: options.engine.envVars,
+      });
       args.push(
         '--profile',
         'headless',
@@ -174,7 +176,8 @@ export class GenericCliAdapter implements CliAdapter {
         '--approval-policy',
         'never',
         '--add-dir',
-        options.cwd
+        options.cwd,
+        ...additionalDirs.flatMap((dir) => ['--add-dir', dir])
       );
       if (options.resumeSessionId) {
         args.push('--session-id', options.resumeSessionId);

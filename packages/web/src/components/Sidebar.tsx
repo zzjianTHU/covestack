@@ -25,8 +25,10 @@ import {
 } from 'lucide-react';
 import type { Goal, Project, Session } from '@coveworker/shared';
 import { api } from '../lib/api';
+import { compareGoalsByOrder, partitionGoalSubagents } from '../lib/goalOrder';
 import { useCoveStore } from '../store/useCoveStore';
 import { AutoUpdateControl } from './AutoUpdateControl';
+import { GoalStatusIcon } from './GoalStatusIcon';
 import { MascotAvatar } from './MascotAvatar';
 
 interface ContextMenuItem {
@@ -52,8 +54,10 @@ export const Sidebar: React.FC = () => {
     sessions,
     scratchSessions,
     activeSessionId,
+    activeGoalOverviewId,
     draftTask,
     selectSession,
+    openGoalOverview,
     openPmoConsole,
     openTaskCabin,
     startDraftTask,
@@ -65,7 +69,9 @@ export const Sidebar: React.FC = () => {
     cleanupEmptySessions,
     roles,
     goals,
+    activeRuns,
     openIncidents,
+    unreadReportCounts,
     activeHostId,
     remoteHosts,
     peerWorkers,
@@ -95,6 +101,7 @@ export const Sidebar: React.FC = () => {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [scratchArchivedOpen, setScratchArchivedOpen] = useState(false);
   const [collapsedGoalTrees, setCollapsedGoalTrees] = useState<Record<string, boolean>>({});
+  const [expandedHistoryGoals, setExpandedHistoryGoals] = useState<Record<string, boolean>>({});
   const [summonGoalId, setSummonGoalId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -138,13 +145,13 @@ export const Sidebar: React.FC = () => {
   const primaryPmoSession = sessions.find((s) => s.pmoRole === 'primary');
   const pmoArchivedShifts = sessions.filter((s) => s.pmoRole === 'archived_readonly');
 
-  const activeMainGoals = goals.filter(
-    (g) => g.track !== 'side' && g.track !== 'watcher' && g.status !== 'done'
-  );
-  const activeSideGoals = goals.filter(
-    (g) => (g.track === 'side' || g.track === 'watcher') && g.status !== 'done'
-  );
-  const doneGoals = goals.filter((g) => g.status === 'done');
+  const activeMainGoals = goals
+    .filter((g) => g.track !== 'side' && g.track !== 'watcher' && g.status !== 'done')
+    .sort(compareGoalsByOrder);
+  const activeSideGoals = goals
+    .filter((g) => (g.track === 'side' || g.track === 'watcher') && g.status !== 'done')
+    .sort(compareGoalsByOrder);
+  const doneGoals = goals.filter((g) => g.status === 'done').sort(compareGoalsByOrder);
   const doneGoalIds = new Set(doneGoals.map((g) => g.id));
 
   const standaloneActiveSessions = sessions.filter(
@@ -337,32 +344,49 @@ export const Sidebar: React.FC = () => {
     }
   };
 
-  const renderGoalTreeItem = (goal: Goal, isSide = false) => {
+  const renderGoalTreeItem = (goal: Goal) => {
     const genieSubs = sessions.filter(
       (s) => s.goalId === goal.id && s.pmoRole === 'task_genie' && !s.archived
     );
     const hasSubs = genieSubs.length > 0;
     const isCollapsed = Boolean(collapsedGoalTrees[goal.id]);
+    const runningSessionIds = new Set(
+      activeRuns
+        .filter((r) => r.goalId === goal.id && (r.status === 'running' || r.status === 'queued'))
+        .map((r) => r.sessionId)
+    );
+    const runningSubCount = genieSubs.filter(
+      (s) => s.status === 'running' || runningSessionIds.has(s.id)
+    ).length;
+    const isGoalWorking = runningSubCount > 0 || goal.runtimeHealth === 'active';
     const isMainSelected =
       activeNav === 'chat' &&
       !draftTask &&
-      activeSession?.goalId === goal.id &&
-      activeSession?.pmoRole !== 'task_genie';
+      (activeGoalOverviewId === goal.id ||
+        (!activeGoalOverviewId &&
+          activeSession?.goalId === goal.id &&
+          activeSession?.pmoRole !== 'task_genie'));
     const hasStale = (goal.staleStages?.length ?? 0) > 0;
     const hasOpenIncident = openIncidents.some((inc) => inc.goalId === goal.id);
-
-    const stageGenieId =
-      goal.assignedRoleId || goal.stageAssignments?.develop || 'role-pmo';
-    const goalGenie = roles.find((r) => r.id === stageGenieId) || roles[0];
 
     return (
       <div key={goal.id} className="relative">
         <div
-          onClick={() => void openTaskCabin(goal.id)}
+          onClick={() => {
+            openGoalOverview(goal.id);
+            if (hasSubs && isCollapsed) {
+              setCollapsedGoalTrees((prev) => ({ ...prev, [goal.id]: false }));
+            }
+          }}
           onContextMenu={(e) =>
             openContextMenu(
               e,
               [
+                {
+                  label: '查看任务状态',
+                  icon: <Activity className="h-3.5 w-3.5" />,
+                  onClick: () => openGoalOverview(goal.id),
+                },
                 {
                   label: '召唤 Genie 子会话',
                   icon: <Plus className="h-3.5 w-3.5" />,
@@ -410,23 +434,18 @@ export const Sidebar: React.FC = () => {
             </button>
           )}
 
-          {goalGenie ? (
-            <MascotAvatar
-              avatarKey={goalGenie.avatarKey}
-              accentColor={goalGenie.accentColor}
-              size={18}
-              working={goal.runtimeHealth === 'active'}
-            />
-          ) : (
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                isSide ? 'bg-emerald-400/70' : 'bg-blue-400/70'
-              }`}
-            />
-          )}
+          <GoalStatusIcon goal={goal} isWorking={isGoalWorking} size="sm" />
 
           <span className="min-w-0 flex-1 truncate">{goal.title}</span>
 
+          {runningSubCount > 0 && isCollapsed && (
+            <span
+              title={`${runningSubCount} 位专才执行中`}
+              className="inline-flex min-w-[16px] shrink-0 items-center justify-center rounded-full bg-emerald-500/18 px-1 py-0.2 font-mono text-[9.5px] font-semibold text-emerald-400"
+            >
+              {runningSubCount}
+            </span>
+          )}
           {(goal.runtimeHealth === 'stalled' ||
             goal.status === 'needs_decision' ||
             hasOpenIncident) && (
@@ -531,22 +550,35 @@ export const Sidebar: React.FC = () => {
           </div>
         )}
 
-        {/* Indented Genie Sub-Sessions */}
-        {hasSubs && !isCollapsed && (
-          <div className="mt-0.5 ml-4 space-y-0.5 border-l border-[var(--cw-border-strong)]/70 pl-2">
-            {genieSubs.map((gs) => {
-              const matchedRole = roles.find((r) => r.id === gs.roleId);
-              const fallbackBase = roles.find((r) => r.isCoordinator) || roles[0];
-              if (!matchedRole && !fallbackBase) return null;
-              const gRole = matchedRole || {
-                ...fallbackBase,
-                name: gs.title.split(' · ')[0]?.trim() || '临时专家',
-              };
-              const isSubSelected =
-                activeNav === 'chat' && !draftTask && activeSessionId === gs.id;
-              return (
+        {/* Indented Genie Sub-Sessions (active + latest per role visible; natural depth-2 nesting; older same-role sessions folded) */}
+        {hasSubs && !isCollapsed && (() => {
+          const { primarySubs, olderSubs, nestedByParentId } = partitionGoalSubagents(
+            genieSubs,
+            activeNav === 'chat' && !draftTask && !activeGoalOverviewId
+              ? activeSessionId
+              : undefined,
+            runningSessionIds
+          );
+          const historyOpen = Boolean(expandedHistoryGoals[goal.id]);
+
+          const renderSubRow = (gs: Session, isHistory = false, depth = 0): React.ReactNode => {
+            const matchedRole = roles.find((r) => r.id === gs.roleId);
+            const fallbackBase = roles.find((r) => r.isCoordinator) || roles[0];
+            if (!matchedRole && !fallbackBase) return null;
+            const gRole = matchedRole || {
+              ...fallbackBase,
+              name: gs.title.split(' · ')[0]?.trim() || '临时专家',
+            };
+            const isSubSelected =
+              activeNav === 'chat' &&
+              !draftTask &&
+              !activeGoalOverviewId &&
+              activeSessionId === gs.id;
+            const isSubRunning = gs.status === 'running' || runningSessionIds.has(gs.id);
+            const nestedChildren = nestedByParentId.get(gs.id) ?? [];
+            return (
+              <div key={gs.id}>
                 <div
-                  key={gs.id}
                   onContextMenu={(e) =>
                     openContextMenu(
                       e,
@@ -569,7 +601,9 @@ export const Sidebar: React.FC = () => {
                   className={`group flex items-center gap-1 rounded-xl pr-1 transition ${
                     isSubSelected
                       ? 'bg-[var(--cw-active-pill)] text-[var(--cw-active-pill-text)]'
-                      : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
+                      : isHistory
+                        ? 'text-[var(--cw-text-faint)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
+                        : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
                   }`}
                 >
                   <button
@@ -582,17 +616,25 @@ export const Sidebar: React.FC = () => {
                     <MascotAvatar
                       avatarKey={gRole.avatarKey}
                       accentColor={gRole.accentColor}
-                      size={16}
-                      working={gs.status === 'running'}
+                      size={depth > 0 ? 14 : 16}
+                      working={isSubRunning}
                     />
                     <span className="min-w-0 flex-1 truncate">{gRole.name}</span>
+                    {nestedChildren.length > 0 && (
+                      <span
+                        title={`协同 ${nestedChildren.length} 位子专才`}
+                        className="shrink-0 rounded-full bg-blue-500/14 px-1.5 py-0.2 text-[9px] font-medium text-blue-400"
+                      >
+                        +{nestedChildren.length}
+                      </span>
+                    )}
                     {!matchedRole && (
                       <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-500">
                         临时
                       </span>
                     )}
-                    {gs.status === 'running' && (
-                      <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" />
+                    {isSubRunning && (
+                      <span className="cw-live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
                     )}
                   </button>
                   <div className="flex shrink-0 items-center opacity-0 transition group-hover:opacity-100">
@@ -620,10 +662,43 @@ export const Sidebar: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        )}
+                {nestedChildren.length > 0 && (
+                  <div className="mt-0.5 ml-3.5 space-y-0.5 border-l border-[var(--cw-border)]/70 pl-2">
+                    {nestedChildren.map((child) => renderSubRow(child, isHistory, depth + 1))}
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          return (
+            <div className="mt-0.5 ml-4 space-y-0.5 border-l border-[var(--cw-border-strong)]/70 pl-2">
+              {primarySubs.map((gs) => renderSubRow(gs, false, 0))}
+              {olderSubs.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedHistoryGoals((prev) => ({
+                        ...prev,
+                        [goal.id]: !prev[goal.id],
+                      }))
+                    }
+                    className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-[10.5px] text-[var(--cw-text-faint)] transition hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text-muted)]"
+                  >
+                    <ChevronRight
+                      className={`h-3 w-3 transition-transform duration-150 ${
+                        historyOpen ? 'rotate-90' : ''
+                      }`}
+                    />
+                    <span>历史子会话 ({olderSubs.length})</span>
+                  </button>
+                  {historyOpen && olderSubs.map((gs) => renderSubRow(gs, true, 0))}
+                </>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -984,6 +1059,7 @@ export const Sidebar: React.FC = () => {
                       className={`group flex w-full cursor-pointer items-center justify-between rounded-xl px-2 py-1.5 text-[12.5px] transition ${
                         activeNav === 'chat' &&
                         !draftTask &&
+                        !activeGoalOverviewId &&
                         activeSession?.id === primaryPmoSession?.id
                           ? 'bg-[var(--cw-active-pill)] font-medium text-[var(--cw-active-pill-text)]'
                           : 'text-[var(--cw-text-muted)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]'
@@ -994,26 +1070,30 @@ export const Sidebar: React.FC = () => {
                         <span className="truncate">PMO 指挥台</span>
                       </span>
                       <span className="flex shrink-0 items-center gap-1">
-                        {openIncidents.length > 0 && (
-                          <span
-                            title={`有 ${openIncidents.length} 条专才异常/阻断待 PMO 关注`}
-                            className="inline-flex min-w-[18px] animate-pulse items-center justify-center rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-500"
-                          >
-                            {openIncidents.length}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          title="PMO 换班"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void rotatePrimaryPmo();
-                          }}
-                          className="hidden shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-[var(--cw-text-faint)] hover:bg-[var(--cw-surface)] hover:text-[var(--cw-text)] group-hover:inline-flex"
-                        >
-                          <RotateCw className="h-2.5 w-2.5" />
-                          <span>换班</span>
-                        </button>
+                        {(() => {
+                          const pmoUnread = primaryPmoSession
+                            ? unreadReportCounts[primaryPmoSession.id] ?? 0
+                            : 0;
+                          const badgeCount = Math.max(openIncidents.length, pmoUnread);
+                          if (badgeCount <= 0) return null;
+                          const isUrgent = openIncidents.length > 0;
+                          return (
+                            <span
+                              title={
+                                isUrgent
+                                  ? `有 ${openIncidents.length} 条专才异常/阻断、${pmoUnread} 条未读汇报待 PMO 关注`
+                                  : `有 ${pmoUnread} 条子 Agent 未读汇报待 PMO 阅`
+                              }
+                              className={`cw-badge-pop inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                isUrgent
+                                  ? 'animate-pulse bg-rose-500/20 text-rose-500'
+                                  : 'bg-blue-500/18 text-blue-500'
+                              }`}
+                            >
+                              {badgeCount}
+                            </span>
+                          );
+                        })()}
                       </span>
                     </div>
 
@@ -1023,7 +1103,7 @@ export const Sidebar: React.FC = () => {
                         <div className="px-2 text-[10px] font-medium text-[var(--cw-text-faint)]">
                           主线任务 ({activeMainGoals.length})
                         </div>
-                        {activeMainGoals.map((goal) => renderGoalTreeItem(goal, false))}
+                        {activeMainGoals.map((goal) => renderGoalTreeItem(goal))}
                       </div>
                     )}
 
@@ -1033,7 +1113,7 @@ export const Sidebar: React.FC = () => {
                         <div className="px-2 text-[10px] font-medium text-[var(--cw-text-faint)]">
                           支线 ({activeSideGoals.length})
                         </div>
-                        {activeSideGoals.map((goal) => renderGoalTreeItem(goal, true))}
+                        {activeSideGoals.map((goal) => renderGoalTreeItem(goal))}
                       </div>
                     )}
 
@@ -1056,7 +1136,10 @@ export const Sidebar: React.FC = () => {
                         </div>
                         {standaloneActiveSessions.map((sess) => {
                           const isSelected =
-                            activeNav === 'chat' && !draftTask && activeSessionId === sess.id;
+                            activeNav === 'chat' &&
+                            !draftTask &&
+                            !activeGoalOverviewId &&
+                            activeSessionId === sess.id;
                           const isRenaming = editingSessionId === sess.id;
                           return (
                             <div

@@ -19,6 +19,7 @@ import {
 import type { WorktreeDiff } from '@coveworker/shared';
 import { api } from '../lib/api';
 import { useCoveStore } from '../store/useCoveStore';
+import { DomainMemoryPanel } from './DomainMemoryPanel';
 import { MarkdownContent } from './MarkdownContent';
 import { GlassSelect } from './ui/GlassSelect';
 
@@ -49,6 +50,7 @@ export const RightContextPane: React.FC = () => {
     roles,
     engines,
     compactSession,
+    compactingSessionIds,
     ensureSideAskSession,
     mergeWorktreeLocal,
     handoffNextStage,
@@ -325,10 +327,11 @@ export const RightContextPane: React.FC = () => {
               </span>
               {session && (
                 <button
+                  disabled={Boolean(compactingSessionIds[session.id]) || session.status === 'running'}
                   onClick={() => void compactSession(session.id)}
-                  className="rounded-full bg-[var(--cw-surface-strong)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--cw-text)] shadow-xs transition hover:opacity-85"
+                  className="rounded-full bg-[var(--cw-surface-strong)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--cw-text)] shadow-xs transition hover:opacity-85 disabled:opacity-50"
                 >
-                  压缩上下文
+                  {compactingSessionIds[session.id] ? '压缩中…' : '压缩上下文'}
                 </button>
               )}
             </div>
@@ -415,6 +418,9 @@ export const RightContextPane: React.FC = () => {
               </section>
             )
           )}
+
+          {/* Project Domain Memory Cards */}
+          {activeProjectId && <DomainMemoryPanel projectId={activeProjectId} />}
 
           {/* Pending Decisions */}
           {pendingDecisions.length > 0 && (

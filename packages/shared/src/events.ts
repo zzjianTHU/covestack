@@ -9,12 +9,14 @@ import type {
   PeerWorkerConnection,
   PendingPairingRequest,
   PlanItem,
+  QueuedChatMessage,
   QuotaWindowSummary,
   RelayRuntimeStatus,
   RemoteChannelConfig,
   RemoteHostedJobInfo,
   Role,
   Session,
+  SessionReport,
   TaskRun,
   TraceStep,
   TrustedDeviceInfo,
@@ -64,6 +66,21 @@ export type ServerWsEvent =
       type: 'session:updated';
       payload: {
         session: Session;
+      };
+    }
+  | {
+      type: 'session:queue';
+      payload: {
+        sessionId: string;
+        items: QueuedChatMessage[];
+      };
+    }
+  | {
+      type: 'session:reports';
+      payload: {
+        sessionId: string;
+        reports: SessionReport[];
+        unreadCount: number;
       };
     }
   | {

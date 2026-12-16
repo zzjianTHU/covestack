@@ -142,6 +142,8 @@ export function ensureDaemonDirectories(paths: DaemonPaths): void {
   fs.mkdirSync(paths.worktreeRoot, { recursive: true });
   fs.mkdirSync(paths.snapshotRoot, { recursive: true });
   fs.mkdirSync(paths.mcpConfigRoot, { recursive: true });
+  fs.mkdirSync(path.join(paths.dataDir, 'screenshots'), { recursive: true });
+  fs.mkdirSync(path.join(paths.dataDir, 'uploads'), { recursive: true });
 }
 
 export function detectLocalNetworkAddresses(): {
@@ -235,7 +237,68 @@ export function buildEnrichedEnv(extra?: Record<string, string>): NodeJS.Process
   }
 
   const proxyDefaults = detectDarwinProxyEnv();
-  const baseEnv: NodeJS.ProcessEnv = { ...process.env };
+  const isolated = extra?.COVE_ISOLATED_ENV === '1';
+  const cleanExtra: Record<string, string> | undefined = extra ? { ...extra } : undefined;
+  if (cleanExtra) {
+    delete cleanExtra.COVE_ISOLATED_ENV;
+    delete cleanExtra.COVE_DISABLE_GLOBAL_MCP_MUTATION;
+  }
+
+  let baseEnv: NodeJS.ProcessEnv;
+  if (isolated) {
+    // Minimal whitelisted env for friend/hosted remote jobs: never inherit host secrets or unrelated API keys.
+    const allowedKeys = new Set([
+      'HOME',
+      'USER',
+      'LOGNAME',
+      'SHELL',
+      'TERM',
+      'COLORTERM',
+      'LANG',
+      'LC_ALL',
+      'LC_CTYPE',
+      'TZ',
+      'TMPDIR',
+      'TEMP',
+      'TMP',
+      'XDG_RUNTIME_DIR',
+      'HTTP_PROXY',
+      'http_proxy',
+      'HTTPS_PROXY',
+      'https_proxy',
+      'ALL_PROXY',
+      'all_proxy',
+      'NO_PROXY',
+      'no_proxy',
+      'SSL_CERT_FILE',
+      'SSL_CERT_DIR',
+      'NODE_EXTRA_CA_CERTS',
+      'SYSTEMROOT',
+      'SystemRoot',
+      'COMSPEC',
+      'ComSpec',
+      'APPDATA',
+      'LOCALAPPDATA',
+      'USERPROFILE',
+      'HOMEDRIVE',
+      'HOMEPATH',
+      'PATHEXT',
+      'WINDIR',
+      'windir',
+      'PROGRAMFILES',
+      'ProgramFiles',
+      'PROGRAMFILES(X86)',
+      'ProgramData',
+    ]);
+    baseEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined && allowedKeys.has(k)) {
+        baseEnv[k] = v;
+      }
+    }
+  } else {
+    baseEnv = { ...process.env };
+  }
   if (isWin && 'Path' in baseEnv) {
     delete baseEnv.Path;
   }
@@ -257,7 +320,7 @@ export function buildEnrichedEnv(extra?: Record<string, string>): NodeJS.Process
   const merged: NodeJS.ProcessEnv = {
     ...baseEnv,
     ...proxyDefaults,
-    ...extra,
+    ...cleanExtra,
     PATH: cleanPath.join(path.delimiter),
   };
 

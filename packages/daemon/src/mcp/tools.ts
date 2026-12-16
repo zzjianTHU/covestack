@@ -53,23 +53,44 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('board_read')) server.tool(
     'board_read',
-    '读取项目看板快照（第一性原理、任务列表 Goals、待处理灵感 Ideas、待拍板决策 Decisions、Worktrees 与活跃 Runs）',
+    '读取项目看板（第一性原理、Goals、Ideas、Decisions、Worktrees、活跃 Runs 与子 Agent 状态索引）',
     {
-      projectId: z.string().optional().describe('项目 ID；留空则使用当前会话项目或默认项目'),
+      projectId: z.string().optional(),
     },
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async ({ projectId }) => {
       const pid = await resolveProjectId(projectId);
-      const data = await api(`/api/projects/${encodeURIComponent(pid)}/board`);
-      return okJson(data);
+      const [board, subRes] = await Promise.all([
+        api<Record<string, unknown>>(`/api/projects/${encodeURIComponent(pid)}/board`),
+        api<{
+          subagents?: Array<{
+            childSessionId: string;
+            roleName: string;
+            goalId: string | null;
+            status: string;
+            updatedAt: number;
+          }>;
+        }>(`/api/subagents?projectId=${encodeURIComponent(pid)}&limit=20`).catch(() => ({
+          subagents: [],
+        })),
+      ]);
+      const subagents = (subRes.subagents ?? []).map((s) => ({
+        childSessionId: s.childSessionId,
+        roleName: s.roleName,
+        goalId: s.goalId,
+        status: s.status,
+        updatedAt: s.updatedAt,
+      }));
+      return okJson({ ...board, subagents });
     }
   );
 
   if (allowTool('board_update_principles')) server.tool(
     'board_update_principles',
-    '更新项目第一性原理文档',
+    '更新项目第一性原理',
     {
       projectId: z.string().optional(),
-      firstPrinciples: z.string().describe('项目第一性原理 Markdown 文本'),
+      firstPrinciples: z.string(),
     },
     async ({ projectId, firstPrinciples }) => {
       const pid = await resolveProjectId(projectId);
@@ -83,12 +104,22 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('goal_upsert')) server.tool(
     'goal_upsert',
-    '新增或更新看板任务 Goal（含阶段负责 Genie、主/支线、父子归属、交付物、验收标准、检查点与评估信息）',
+    '新建或更新看板 Goal（省略 goalId 则新建）。title / description 直接面向用户展示，请用简洁人话讲清解决什么问题，工程细节放进 context_publish 或专才指令',
     {
       projectId: z.string().optional(),
-      goalId: z.string().optional().describe('更新现有 Goal 时传入；省略则创建新 Goal'),
-      title: z.string().optional(),
-      description: z.string().optional(),
+      goalId: z.string().optional(),
+      title: z
+        .string()
+        .optional()
+        .describe(
+          '面向用户的简洁任务标题（可带阶段编号如「[阶段一·1A] 修复作品资产版本错乱与景别丢失」）：直接说清解决什么问题/带来什么结果，不要堆角色名、源码文件名或内部开关/变量名'
+        ),
+      description: z
+        .string()
+        .optional()
+        .describe(
+          '面向用户的简洁任务说明：先用 2~3 句人话讲清「现在有什么痛点 → 改完后能看到什么变化」（可附 2~4 条简洁结果要点）；文件名、行号、环境变量/开关名、Git 分支等工程细节请写入 context_publish（任务胶囊）或 subagent_spawn 指令，不要堆在这里'
+        ),
       horizon: z.enum(['near', 'mid', 'far']).optional(),
       status: z
         .enum([
@@ -102,15 +133,9 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
         ])
         .optional(),
       track: z.enum(['main', 'side', 'watcher']).optional(),
-      parentGoalId: z.string().nullable().optional().describe('父级主线 Goal ID（拆分大型任务时传入）'),
+      parentGoalId: z.string().nullable().optional(),
       acceptanceMode: z.enum(['ai_auto', 'human']).optional(),
-      assignedRoleId: z
-        .string()
-        .nullable()
-        .optional()
-        .describe(
-          'Task Lead 的 roleId（如 role-pmo/role-frontend/role-backend/role-researcher/role-tester/role-reviewer/role-idea-king/role-copywriter/role-checker；若传入 roleSlug 服务端会自动归一化）'
-        ),
+      assignedRoleId: z.string().nullable().optional().describe('负责人 roleId 或 roleSlug'),
       stageAssignments: z
         .object({
           plan: z.string().nullable().optional(),
@@ -119,9 +144,15 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
           accept: z.string().nullable().optional(),
         })
         .optional()
-        .describe('四阶段负责 Genie 的 roleId 映射（整块覆盖，更新时需保留其余阶段）'),
-      deliverables: z.array(z.string()).optional().describe('明确可验证的交付产物清单'),
-      acceptanceCriteria: z.array(z.string()).optional().describe('验收标准（机械检查命令或可核查质量判据）'),
+        .describe('整块覆盖四阶段负责角色'),
+      deliverables: z
+        .array(z.string())
+        .optional()
+        .describe('用户可感知的交付结果列表（简短人话，不堆内部代码文件名）'),
+      acceptanceCriteria: z
+        .array(z.string())
+        .optional()
+        .describe('验收达标标准（面向业务结果与用户可见体验）'),
       checkpoints: z
         .array(
           z.object({
@@ -134,7 +165,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
           })
         )
         .optional()
-        .describe('关键检查点清单与当前状态（整块覆盖，增量更新时必须回传完整数组）'),
+        .describe('整块覆盖检查点数组'),
       assessment: z
         .object({
           complexity: z.enum(['S', 'M', 'L']).optional(),
@@ -144,10 +175,10 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
           risks: z.array(z.string()).optional(),
         })
         .nullable()
-        .optional()
-        .describe('任务整体评估（复杂度、优先级依据、协同模式、风险点；整块覆盖）'),
+        .optional(),
       priority: z.number().int().min(1).max(5).optional(),
     },
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async ({ projectId, goalId, ...fields }) => {
       const pid = await resolveProjectId(projectId);
       const data = goalId
@@ -169,13 +200,13 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('goal_dependency')) server.tool(
     'goal_dependency',
-    '管理看板任务之间的前后置依赖（blocks 阻塞 / relates 关联，自动检测并拦截循环依赖）',
+    '管理 Goal 依赖（blocks/relates）',
     {
       action: z.enum(['list', 'add', 'remove']).default('list'),
       projectId: z.string().optional(),
-      dependencyId: z.string().optional().describe('action=remove 时的依赖 ID'),
-      fromGoalId: z.string().optional().describe('前置任务 Goal ID（必须先完成）'),
-      toGoalId: z.string().optional().describe('下游任务 Goal ID（被前置任务阻塞或关联）'),
+      dependencyId: z.string().optional(),
+      fromGoalId: z.string().optional().describe('前置 Goal ID'),
+      toGoalId: z.string().optional().describe('下游 Goal ID'),
       kind: z.enum(['blocks', 'relates']).default('blocks'),
     },
     async ({ action, projectId, dependencyId, fromGoalId, toGoalId, kind }) => {
@@ -207,10 +238,10 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('goal_delete')) server.tool(
     'goal_delete',
-    '删除单个看板任务 Goal（受服务端决策审批守卫保护：必须先通过 decision_create 创建决策卡并由用户拍板 approved 后传入 decisionId）',
+    '删除单个 Goal（需已批准的 decisionId）',
     {
-      goalId: z.string().describe('要删除的 Goal ID'),
-      decisionId: z.string().describe('已批准（approved）的人类决策卡 ID'),
+      goalId: z.string(),
+      decisionId: z.string(),
     },
     async ({ goalId, decisionId }) => {
       const data = await api(
@@ -223,12 +254,12 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('goals_clear')) server.tool(
     'goals_clear',
-    '批量清空项目看板任务（受服务端决策审批守卫保护：必须先调用 decision_create 等待用户拍板 approved 后传入 decisionId）',
+    '批量清空看板 Goal（需已批准的 decisionId）',
     {
       projectId: z.string().optional(),
-      decisionId: z.string().describe('已批准（approved）的人类决策卡 ID'),
-      horizon: z.enum(['near', 'mid', 'far']).optional().describe('可选：仅清空指定视野区间'),
-      includeDoneOnly: z.boolean().optional().describe('可选：若为 true 则仅清空 done 状态任务'),
+      decisionId: z.string(),
+      horizon: z.enum(['near', 'mid', 'far']).optional(),
+      includeDoneOnly: z.boolean().optional(),
     },
     async ({ projectId, decisionId, horizon, includeDoneOnly }) => {
       const pid = await resolveProjectId(projectId);
@@ -246,7 +277,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('idea_triage')) server.tool(
     'idea_triage',
-    '更新灵感箱 Idea 分拣状态（scheduled / merged / conflict / archived）',
+    '更新灵感 Idea 状态',
     {
       ideaId: z.string(),
       status: z.enum(['inbox', 'scheduled', 'merged', 'conflict', 'archived']),
@@ -265,20 +296,22 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('decision_create')) server.tool(
     'decision_create',
-    '生成人类拍板决策卡（并在当前对话中联立可点击选项卡；危险/批量删除操作前必调）',
+    '创建人类拍板决策卡（删数据/花钱/高风险操作前必调；卡片直接给人看，请用简洁人话写清影响与选项）',
     {
       projectId: z.string().optional(),
       goalId: z.string().optional(),
-      sessionId: z.string().optional().describe('发起决策卡的对话 Session ID；默认当前会话'),
-      title: z.string(),
-      summary: z.string(),
-      recommendation: z.string(),
+      sessionId: z.string().optional(),
+      title: z.string().describe('面向用户的简明拍板问题标题（一眼看懂要决定什么，不堆代码黑话）'),
+      summary: z
+        .string()
+        .describe('2~4 句简洁人话说明背景、利弊与影响，不堆文件名、变量名或长日志'),
+      recommendation: z.string().describe('推荐方案及一句话理由（简洁人话）'),
       options: z
         .array(
           z.object({
             id: z.string(),
-            label: z.string(),
-            consequence: z.string().default(''),
+            label: z.string().describe('简短选项名（人话）'),
+            consequence: z.string().default('').describe('选这项的直接后果或权衡（1 句人话）'),
           })
         )
         .min(1),
@@ -305,9 +338,9 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('ask_question')) server.tool(
     'ask_question',
-    '在当前对话流中弹出轻量级「渐进澄清提问卡」（适用于 /grill-me 需求对齐与交互选择题，不会污染待拍板看板）',
+    '在对话中弹出轻量澄清选择题卡（不污染决策看板）',
     {
-      sessionId: z.string().optional().describe('目标会话 ID；默认当前会话'),
+      sessionId: z.string().optional(),
       questions: z
         .array(
           z.object({
@@ -342,16 +375,16 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('loop_schedule')) server.tool(
     'loop_schedule',
-    '管理当前会话的 Daemon 定时巡检任务（/loop）：创建、查询、暂停、恢复或取消周期巡检',
+    '管理定时巡检任务（/loop；仅用于外部定时检查如 CI/部署/服务健康，严禁用于轮询 subagent_spawn / subagent_send 进度——后台子任务完成或遇阻断时系统会自动事件驱动唤醒 PMO，零额外 token）',
     {
       action: z.enum(['create', 'list', 'pause', 'resume', 'cancel']).default('list'),
       projectId: z.string().optional(),
       sessionId: z.string().optional(),
       goalId: z.string().optional(),
       loopId: z.string().optional(),
-      prompt: z.string().optional().describe('action=create 时的巡检指令'),
-      intervalSec: z.number().int().min(10).max(86400).optional().describe('巡检周期秒数（最少 10 秒）'),
-      maxRuns: z.number().int().min(1).max(200).optional().describe('最大执行轮次，默认 10'),
+      prompt: z.string().optional(),
+      intervalSec: z.number().int().min(10).max(86400).optional(),
+      maxRuns: z.number().int().min(1).max(200).optional(),
     },
     async ({ action, projectId, sessionId, goalId, loopId, prompt, intervalSec, maxRuns }) => {
       const pid = await resolveProjectId(projectId);
@@ -392,15 +425,29 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('context_read')) server.tool(
     'context_read',
-    '读取任务共享上下文胶囊（Task Context Capsule）：facts_only 仅返回代码事实层（文件路径/行号/已验证命令），用于独立盲审与冷启动降本；full 返回事实层与交接草稿层',
+    '读取上下文：scope="goal" 读单任务胶囊（facts_only/full）；scope="domain" 读项目级领域记忆卡（frontend/backend/qa/infra/general，跨任务共享架构与踩坑）',
     {
-      goalId: z.string().optional().describe('Goal ID；留空则使用当前会话所属 Goal'),
+      scope: z.enum(['goal', 'domain']).default('goal'),
+      goalId: z.string().optional(),
+      projectId: z.string().optional(),
+      domain: z.enum(['frontend', 'backend', 'qa', 'infra', 'general']).optional(),
       mode: z.enum(['facts_only', 'full']).default('facts_only'),
     },
-    async ({ goalId, mode }) => {
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async ({ scope, goalId, projectId, domain, mode }) => {
+      if (scope === 'domain' || (!goalId && !context.defaultGoalId && domain)) {
+        const pid = await resolveProjectId(projectId);
+        const query = domain ? `?domain=${encodeURIComponent(domain)}` : '';
+        const data = await api(
+          `/api/projects/${encodeURIComponent(pid)}/domain-memories${query}`
+        );
+        return okJson(data);
+      }
       const gid = goalId || context.defaultGoalId;
       if (!gid) {
-        throw new Error('goalId is required when current session is not bound to a Goal.');
+        throw new Error(
+          'goalId is required for scope="goal" when current session is not bound to a Goal (use scope="domain" to read project domain memory).'
+        );
       }
       const data = await api(
         `/api/goals/${encodeURIComponent(gid)}/capsule?mode=${encodeURIComponent(mode)}`
@@ -411,24 +458,73 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('context_publish')) server.tool(
     'context_publish',
-    '向任务上下文胶囊写入客观事实层（factsLayer/fileMap/verifiedCommands）或交接草稿层（handoffLayer），减少下游 agent 重复全库扫描',
+    '沉淀上下文：scope="goal" 写单任务胶囊；scope="domain" 更新项目级领域记忆卡（仅在摸清可跨任务复用的核心目录、验证命令或真实踩坑时顺手整理更新，自动限长防膨胀）',
     {
-      goalId: z.string().optional().describe('Goal ID；留空则使用当前会话所属 Goal'),
-      factsLayer: z.string().optional().describe('客观事实层：文件映射、符号锚点、已跑通/失败的命令与结论'),
-      handoffLayer: z.string().optional().describe('主观交接草稿：设计取舍、待办建议（隔离盲审模式下不会被读取）'),
+      scope: z.enum(['goal', 'domain']).default('goal'),
+      goalId: z.string().optional(),
+      projectId: z.string().optional(),
+      domain: z.enum(['frontend', 'backend', 'qa', 'infra', 'general']).optional(),
+      factsLayer: z.string().optional(),
+      handoffLayer: z.string().optional(),
       fileMap: z.array(z.string()).optional(),
+      architecture: z.string().optional(),
+      keyFiles: z.array(z.string()).optional(),
+      pitfalls: z.array(z.string()).optional(),
       verifiedCommands: z.array(z.string()).optional(),
       sessionId: z.string().optional(),
     },
-    async ({ goalId, sessionId, ...body }) => {
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async ({
+      scope,
+      goalId,
+      projectId,
+      domain,
+      architecture,
+      keyFiles,
+      pitfalls,
+      factsLayer,
+      handoffLayer,
+      fileMap,
+      verifiedCommands,
+      sessionId,
+    }) => {
+      if (scope === 'domain') {
+        if (!domain) {
+          throw new Error('domain (frontend|backend|qa|infra|general) is required for scope="domain".');
+        }
+        const pid = await resolveProjectId(projectId);
+        const data = await api(
+          `/api/projects/${encodeURIComponent(pid)}/domain-memories/${encodeURIComponent(domain)}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              ...(architecture !== undefined || factsLayer !== undefined
+                ? { architecture: architecture ?? factsLayer }
+                : {}),
+              ...(keyFiles !== undefined || fileMap !== undefined
+                ? { keyFiles: keyFiles ?? fileMap }
+                : {}),
+              ...(verifiedCommands !== undefined ? { verifiedCommands } : {}),
+              ...(pitfalls !== undefined ? { pitfalls } : {}),
+              updatedBySessionId: sessionId || context.defaultSessionId || null,
+            }),
+          }
+        );
+        return okJson(data);
+      }
       const gid = goalId || context.defaultGoalId;
       if (!gid) {
-        throw new Error('goalId is required when current session is not bound to a Goal.');
+        throw new Error(
+          'goalId is required for scope="goal" when current session is not bound to a Goal (or pass scope="domain" + domain).'
+        );
       }
       const data = await api(`/api/goals/${encodeURIComponent(gid)}/capsule`, {
         method: 'PUT',
         body: JSON.stringify({
-          ...body,
+          ...(factsLayer !== undefined ? { factsLayer } : {}),
+          ...(handoffLayer !== undefined ? { handoffLayer } : {}),
+          ...(fileMap !== undefined ? { fileMap } : {}),
+          ...(verifiedCommands !== undefined ? { verifiedCommands } : {}),
           updatedBySessionId: sessionId || context.defaultSessionId || null,
         }),
       });
@@ -438,9 +534,9 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('artifact_read')) server.tool(
     'artifact_read',
-    '按 ID 读取被工具输出折叠的原始大文本产物（如 #art-xxx）',
+    '按 ID 读取被折叠的原始工具输出产物（#art-xxx）',
     {
-      artifactId: z.string().describe('产物 ID（例如 art-xxxxxxxx）'),
+      artifactId: z.string(),
     },
     async ({ artifactId }) => {
       const cleanId = artifactId.replace(/^#/, '');
@@ -451,13 +547,17 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('lead_dispatch')) server.tool(
     'lead_dispatch',
-    '将归属于某个主线 Goal 的任务指令直接委托给该任务的 Task Lead（任务协作舱负责人）统筹拆解、管理或由其派生 Subagent；推荐全局 PMO 推进已有主线任务时优先调用此工具',
+    '将主线/支线 Goal 指令委托给对应 Task Lead（默认异步非阻塞；全部后台任务完成或遇阻断时系统会自动唤醒 PMO，无需建 /loop 轮询）',
     {
-      goalId: z.string().describe('目标主线/支线 Goal ID'),
-      prompt: z.string().describe('交代给该任务 Task Lead 的明确需求与验收标准'),
+      goalId: z.string(),
+      prompt: z.string(),
       parentSessionId: z.string().optional(),
-      wait: z.boolean().default(true).describe('true=等待 Task Lead 执行并返回结果；false=异步转交'),
+      wait: z
+        .boolean()
+        .default(false)
+        .describe('默认 false 异步委托并立刻交还主控；仅极短任务需同步等结果时传 true'),
     },
+    { destructiveHint: false },
     async ({ goalId, prompt, parentSessionId, wait }) => {
       const data = await api(`/api/goals/${encodeURIComponent(goalId)}/lead-dispatch`, {
         method: 'POST',
@@ -473,7 +573,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('genie_list')) server.tool(
     'genie_list',
-    '列出当前可用 Genie（角色/工牌）清单，含 slug、名称、权限、绑定引擎、模型与技能（只读，含用户自定义 Genie）',
+    '列出所有可用 Genie（含自定义角色、权限、引擎与模型）',
     {},
     async () => {
       const roles = await api<
@@ -509,36 +609,28 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('subagent_spawn')) server.tool(
     'subagent_spawn',
-    '派遣或临时派生一个 Subagent。优先使用现有工牌 roleSlug 或名称（可先调用 genie_list 查看含用户自定义 Genie 在内的完整清单，如调研优先选 researcher）；仅当现有 Genie 均不满足时才传具体的专才 label（禁止留空或使用泛泛的「临时专家」）',
+    '派生 Subagent（支持嵌套协同，超大任务可按需派专项总控；优先传已有 roleSlug，可先调 genie_list；无匹配时传具体 label）',
     {
       projectId: z.string().optional(),
-      parentSessionId: z.string().optional().describe('父会话 ID；默认当前会话'),
-      goalId: z.string().optional().describe('关联 Goal ID；默认当前 Goal'),
-      roleSlug: z
-        .string()
-        .optional()
-        .describe(
-          '填写已有 Genie 的 slug 或名称（如 pmo / idea-king / frontend / backend / reviewer / tester / copywriter / researcher / fact-checker 或自定义 Genie，可先调 genie_list 查看）'
-        ),
-      label: z
-        .string()
-        .optional()
-        .describe('仅当上述 9 个预设工牌均不满足时填写具体专才称谓（如「SQLite 锁审计员」，禁止填「临时专家」）'),
-      prompt: z.string().describe('派给该 subagent 的明确任务指令与完成判据'),
-      systemPrompt: z.string().optional().describe('可选：为临时 subagent 追加专项系统提示'),
-      engineId: z.string().optional().describe('可选：指定路由的 CLI 引擎（gemini / codex / catpaw / dsh）'),
-      model: z.string().optional().describe('可选：指定具体模型'),
-      effort: z.string().optional().describe('可选：推理强度（low / medium / high / xhigh / max）'),
+      parentSessionId: z.string().optional(),
+      goalId: z.string().optional(),
+      roleSlug: z.string().optional().describe('已有 Genie 的 slug 或名称'),
+      label: z.string().optional().describe('临时专才具体称谓'),
+      prompt: z.string(),
+      systemPrompt: z.string().optional(),
+      engineId: z.string().optional(),
+      model: z.string().optional(),
+      effort: z.string().optional(),
       permission: z.enum(['read_only', 'worktree_write', 'full_write']).optional(),
       workspaceMode: z
         .enum(['inherit', 'shared_worktree', 'isolated_worktree'])
-        .default('inherit')
-        .describe('inherit=沿用当前目录；shared_worktree=复用任务 Worktree；isolated_worktree=新开独立并行 Worktree'),
-      contextMode: z
-        .enum(['isolated', 'facts_only', 'handoff'])
-        .default('facts_only')
-        .describe('isolated=完全盲审零上游；facts_only=仅注入胶囊事实层；handoff=同时附带交接草稿'),
-      wait: z.boolean().default(true).describe('true=同步等待完成并返回输出；false=后台异步启动'),
+        .optional()
+        .describe('省略时：只读走 inherit；可写自动落入 shared_worktree（有 goalId）或 isolated_worktree'),
+      contextMode: z.enum(['isolated', 'facts_only', 'handoff']).default('facts_only'),
+      wait: z
+        .boolean()
+        .default(true)
+        .describe('false=后台异步执行，本批全部完成或遇阻断时系统会自动事件驱动唤醒 PMO，无需建 /loop 定时巡检轮询'),
     },
     async ({ projectId, parentSessionId, goalId, ...rest }) => {
       const pid = await resolveProjectId(projectId);
@@ -561,19 +653,28 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('subagent_send')) server.tool(
     'subagent_send',
-    '向已派生的 Subagent 会话追加多轮消息或补充追问',
+    '向已有 Subagent 会话追问或继续迭代（复用原会话与工作树上下文，支持按需切换 engineId/model）',
     {
-      childSessionId: z.string().describe('由 subagent_spawn 返回的 childSessionId'),
-      content: z.string().describe('发送给该 Subagent 的后续消息'),
+      childSessionId: z.string(),
+      content: z.string(),
       parentSessionId: z.string().optional(),
-      wait: z.boolean().default(true),
+      engineId: z.string().optional(),
+      model: z.string().optional(),
+      effort: z.string().optional(),
+      wait: z
+        .boolean()
+        .default(true)
+        .describe('false=后台异步执行，本批全部完成或遇阻断时系统会自动事件驱动唤醒 PMO，无需建 /loop 轮询'),
     },
-    async ({ childSessionId, content, parentSessionId, wait }) => {
+    async ({ childSessionId, content, parentSessionId, engineId, model, effort, wait }) => {
       const data = await api(`/api/subagents/${encodeURIComponent(childSessionId)}/send`, {
         method: 'POST',
         body: JSON.stringify({
           content,
           parentSessionId: parentSessionId || context.defaultSessionId,
+          ...(engineId ? { engineId } : {}),
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
           wait,
         }),
       });
@@ -581,13 +682,70 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     }
   );
 
+  if (allowTool('subagent_read')) server.tool(
+    'subagent_read',
+    '查询已有 Subagent 状态与摘要，或按 childSessionId 读取其最新完整输出（只读）',
+    {
+      projectId: z.string().optional(),
+      parentSessionId: z.string().optional(),
+      goalId: z.string().optional(),
+      childSessionId: z
+        .string()
+        .optional()
+        .describe('传入则读取该子会话最新输出；省略则列出当前任务/父会话下所有子会话状态'),
+      limit: z.number().int().min(1).max(50).default(20),
+    },
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async ({ projectId, parentSessionId, goalId, childSessionId, limit }) => {
+      if (childSessionId) {
+        const data = await api(`/api/subagents/${encodeURIComponent(childSessionId)}`);
+        return okJson(data);
+      }
+      const pid = await resolveProjectId(projectId);
+      const effectiveGoalId = goalId ?? context.defaultGoalId ?? undefined;
+      const effectiveParentId =
+        parentSessionId || (!effectiveGoalId ? context.defaultSessionId : undefined);
+      const query = new URLSearchParams({
+        projectId: pid,
+        limit: String(limit),
+      });
+      if (effectiveParentId) query.set('parentSessionId', effectiveParentId);
+      if (effectiveGoalId) query.set('goalId', effectiveGoalId);
+      const data = await api(`/api/subagents?${query.toString()}`);
+      return okJson(data);
+    }
+  );
+
+  if (allowTool('subagent_close')) server.tool(
+    'subagent_close',
+    '软归档关闭已完成且不再续聊的临时 Subagent 会话（清理花名册与侧边栏；后续如仍需追问，subagent_send 可随时自动恢复）',
+    {
+      childSessionId: z.string().optional().describe('单个要关闭的子会话 ID'),
+      childSessionIds: z.array(z.string()).optional().describe('批量要关闭的子会话 ID 列表'),
+    },
+    { destructiveHint: false, idempotentHint: true },
+    async ({ childSessionId, childSessionIds }) => {
+      const ids = Array.from(
+        new Set([...(childSessionIds ?? []), ...(childSessionId ? [childSessionId] : [])])
+      ).filter(Boolean);
+      if (ids.length === 0) {
+        throw new Error('childSessionId or childSessionIds is required.');
+      }
+      const data = await api('/api/subagents/close', {
+        method: 'POST',
+        body: JSON.stringify({ childSessionIds: ids }),
+      });
+      return okJson(data);
+    }
+  );
+
   if (allowTool('role_dispatch')) server.tool(
     'role_dispatch',
-    '向指定 Genie 角色派发任务（向后兼容接口；若存在当前父会话则自动通过 subagent_spawn 建立可通信子会话）',
+    '向指定 Genie 派发任务（兼容接口，优先用 subagent_spawn）',
     {
       projectId: z.string().optional(),
       roleSlug: z.string(),
-      label: z.string().optional().describe('可选：当 roleSlug 非已有工牌时，作为临时专才名称透传'),
+      label: z.string().optional(),
       goalId: z.string().optional(),
       content: z.string(),
       modelOverride: z.string().optional(),
@@ -597,14 +755,34 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
     },
     async ({ projectId, roleSlug, label, goalId, content, modelOverride, effortOverride, useWorktree, sessionId }) => {
       const pid = await resolveProjectId(projectId);
-      const parentId = sessionId || context.defaultSessionId;
+      const effectiveGoalId = goalId ?? context.defaultGoalId ?? null;
+      let parentId = sessionId || context.defaultSessionId;
+      if (!parentId) {
+        const sessions = await api<
+          Array<{
+            id: string;
+            mode: string;
+            pmoRole?: string;
+            goalId?: string | null;
+            archived?: boolean;
+          }>
+        >(`/api/sessions?projectId=${encodeURIComponent(pid)}`);
+        const activeSessions = sessions.filter((s) => !s.archived);
+        const goalOverview = effectiveGoalId
+          ? activeSessions.find(
+              (s) => s.goalId === effectiveGoalId && s.pmoRole === 'task_overview'
+            )
+          : undefined;
+        const primaryPmo = activeSessions.find((s) => s.pmoRole === 'primary');
+        parentId = goalOverview?.id || primaryPmo?.id;
+      }
       if (parentId) {
         const data = await api('/api/subagents/spawn', {
           method: 'POST',
           body: JSON.stringify({
             projectId: pid,
             parentSessionId: parentId,
-            goalId: goalId ?? context.defaultGoalId ?? null,
+            goalId: effectiveGoalId,
             roleSlug,
             ...(label ? { label } : {}),
             prompt: content,
@@ -627,30 +805,26 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
         const available = roles.map((r) => `${r.slug}(${r.name})`).join(' / ');
         throw new Error(`Unknown role slug or name: ${roleSlug}. Available roles: ${available}`);
       }
-      const sessions = await api<Array<{ id: string; mode: string; goalId?: string | null }>>(
-        `/api/sessions?projectId=${encodeURIComponent(pid)}`
-      );
-      let sid = sessions.find((s) => s.goalId === goalId || s.mode === 'pmo_chat')?.id;
-      if (!sid) {
-        const created = await api<{ id: string }>('/api/sessions', {
-          method: 'POST',
-          body: JSON.stringify({
-            projectId: pid,
-            title: `MCP Dispatch: ${roleSlug}`,
-            mode: 'pmo_chat',
-            goalId: goalId ?? null,
-          }),
-        });
-        sid = created.id;
-      }
-      const chatRes = await api(`/api/sessions/${encodeURIComponent(sid)}/chat`, {
+      // Never fall back to posting into a primary PMO console session; create an isolated genie session instead.
+      const created = await api<{ id: string }>('/api/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: pid,
+          title: `MCP Dispatch: ${role.name}`,
+          mode: 'pmo_chat',
+          pmoRole: 'task_genie',
+          roleId: role.id,
+          goalId: effectiveGoalId,
+        }),
+      });
+      const chatRes = await api(`/api/sessions/${encodeURIComponent(created.id)}/chat`, {
         method: 'POST',
         body: JSON.stringify({
           content,
           roleId: role.id,
           modelOverride,
           effortOverride,
-          goalId,
+          goalId: effectiveGoalId ?? undefined,
         }),
       });
       return okJson(chatRes);
@@ -659,18 +833,16 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('plan_update')) server.tool(
     'plan_update',
-    '更新当前会话的实时多步任务清单卡片（仅在多步复杂任务时调用，前端将以简洁三态清单展示进度）',
+    '更新当前会话的多步进度清单',
     {
-      sessionId: z.string().optional().describe('目标会话 ID；留空则使用当前会话'),
-      items: z
-        .array(
-          z.object({
-            id: z.string().optional(),
-            label: z.string(),
-            status: z.enum(['pending', 'in_progress', 'completed']).default('pending'),
-          })
-        )
-        .describe('按执行顺序排列的步骤列表；传空数组可清空清单'),
+      sessionId: z.string().optional(),
+      items: z.array(
+        z.object({
+          id: z.string().optional(),
+          label: z.string(),
+          status: z.enum(['pending', 'in_progress', 'completed']).default('pending'),
+        })
+      ),
     },
     async ({ sessionId, items }) => {
       const sid = sessionId || context.defaultSessionId;
@@ -688,12 +860,9 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
   // Worktree Inspection, Integration & Delivery Pipeline MCP Tools
   if (allowTool('worktree_diff')) server.tool(
     'worktree_diff',
-    '查看指定隔离 Git Worktree 分支的文件变更统计与 Diff 内容（只读，供 PMO/Task Lead/审查官核查并行子任务产出）。',
+    '查看隔离 Worktree 的文件变更与 Diff（只读）',
     {
-      worktreeId: z
-        .string()
-        .min(1)
-        .describe('Worktree ID（来自 board_read.worktrees 或 subagent_spawn 返回的 worktreeId）'),
+      worktreeId: z.string().min(1),
     },
     async ({ worktreeId }) => {
       const data = await api(`/api/worktrees/${encodeURIComponent(worktreeId)}/diff`);
@@ -703,14 +872,11 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('worktree_merge')) server.tool(
     'worktree_merge',
-    '将指定隔离 Git Worktree 分支安全合并回本地当前主干分支并自动归档清理该工作树（只读角色禁调；若含破坏性 DB 变更须先通过 decision_create 取得 approved 的 decisionId；发生合并冲突会自动安全回滚）。',
+    '合并隔离 Worktree 回主干并清理（破坏性 DB 变更需 decisionId）',
     {
-      worktreeId: z.string().min(1).describe('要合并的 Worktree ID'),
-      commitMessage: z.string().optional().describe('可选：合并提交说明'),
-      decisionId: z
-        .string()
-        .optional()
-        .describe('当分支包含破坏性数据库变更时必填：已批准（approved）的人类决策卡 ID'),
+      worktreeId: z.string().min(1),
+      commitMessage: z.string().optional(),
+      decisionId: z.string().optional(),
     },
     async ({ worktreeId, commitMessage, decisionId }) => {
       const data = await api(`/api/worktrees/${encodeURIComponent(worktreeId)}/merge-local`, {
@@ -727,15 +893,12 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('delivery_trigger')) server.tool(
     'delivery_trigger',
-    '触发项目交付门禁流水线（破坏性 DB 变更扫描 → 红队审查 → 可选 PR/合并/部署/冒烟验证；支持 dryRun=true 仅做门禁预检，只读角色仅可 dryRun=true）。',
+    '触发交付门禁流水线（DB 守卫/红队审查/PR/部署；dryRun 仅预检）',
     {
       projectId: z.string().optional(),
-      goalId: z.string().optional().describe('关联 Goal ID；留空则使用当前会话所属 Goal'),
-      worktreeId: z.string().optional().describe('可选：要纳入交付检查的 Worktree ID'),
-      dryRun: z
-        .boolean()
-        .default(false)
-        .describe('true=仅执行 DB 守卫与红队审查演练，不推送 PR 或执行部署命令'),
+      goalId: z.string().optional(),
+      worktreeId: z.string().optional(),
+      dryRun: z.boolean().default(false),
     },
     async ({ projectId, goalId, worktreeId, dryRun }) => {
       const pid = await resolveProjectId(projectId);
@@ -755,11 +918,12 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
   // Tabbit Browser Automation MCP Tools
   if (allowTool('tabbit_diagnose')) server.tool(
     'tabbit_diagnose',
-    '检查本机 Tabbit 浏览器连接状态，并列出当前打开的所有标签页（tabId/title/url）与标签组。',
+    '检查 Tabbit 浏览器连接并列出标签页',
     {
-      taskName: z.string().optional().describe('可选：查看指定任务当前已接管的标签页'),
-      instanceId: z.string().optional().describe('可选：指定 TABBIT_PLAYWRIGHT_INSTANCE ID'),
+      taskName: z.string().optional(),
+      instanceId: z.string().optional(),
     },
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async ({ taskName, instanceId }) => {
       const data = await api('/api/tabbit/diagnose', {
         method: 'POST',
@@ -771,16 +935,17 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('tabbit_open')) server.tool(
     'tabbit_open',
-    '在 Tabbit 浏览器中打开 URL（或接管已有 tabId），并返回页面标题、真实 URL 与可读文本快照（保留登录态）。',
+    '在 Tabbit 打开 URL 或接管 tabId 并返回页面快照',
     {
-      url: z.string().optional().describe('要打开的网页 URL；如只观察已接管标签页可留空'),
-      taskName: z.string().optional().describe('Tabbit 任务名（建议同一任务复用），默认 "CoveStack Browse"'),
-      claimTabId: z.number().int().optional().describe('可选：接管 diagnose 返回的已有 tabId'),
-      observe: z.boolean().optional().describe('是否附带抓取页面结构文本快照，默认 true'),
-      maxChars: z.number().int().optional().describe('快照最大字符数，默认 4000'),
-      group: z.boolean().optional().describe('是否自动归入新建标签组'),
-      instanceId: z.string().optional().describe('可选：指定 TABBIT_PLAYWRIGHT_INSTANCE ID'),
+      url: z.string().optional(),
+      taskName: z.string().optional(),
+      claimTabId: z.number().int().optional(),
+      observe: z.boolean().optional(),
+      maxChars: z.number().int().optional(),
+      group: z.boolean().optional(),
+      instanceId: z.string().optional(),
     },
+    { destructiveHint: false },
     async (args) => {
       const data = await api('/api/tabbit/open', {
         method: 'POST',
@@ -792,15 +957,16 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('tabbit_run')) server.tool(
     'tabbit_run',
-    '在 Tabbit 浏览器的持久化 Playwright 上下文中执行自定义脚本（可使用 page / context / tabbit.observe），适合点击、填表与多步页面交互。',
+    '在 Tabbit 持久化 Playwright 上下文中执行 JS 脚本',
     {
-      taskName: z.string().min(1).describe('任务名称，同一工作流保持一致以复用标签页状态'),
-      script: z.string().min(1).describe('Playwright JS 代码体，支持 await 与 return'),
-      claimTabId: z.number().int().optional().describe('可选：先接管指定 tabId 再作为当前 page'),
-      group: z.boolean().optional().describe('是否将新开标签页自动分组'),
-      instanceId: z.string().optional().describe('可选：指定 TABBIT_PLAYWRIGHT_INSTANCE ID'),
-      timeoutMs: z.number().int().optional().describe('超时毫秒数（3000..120000，默认 45000）'),
+      taskName: z.string().min(1),
+      script: z.string().min(1),
+      claimTabId: z.number().int().optional(),
+      group: z.boolean().optional(),
+      instanceId: z.string().optional(),
+      timeoutMs: z.number().int().optional(),
     },
+    { destructiveHint: false },
     async (args) => {
       const data = await api('/api/tabbit/run', {
         method: 'POST',
@@ -812,12 +978,13 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('tabbit_finish')) server.tool(
     'tabbit_finish',
-    '结束指定 Tabbit 任务并释放标签页句柄（默认保留用户标签页，仅释放占锁）。',
+    '结束 Tabbit 任务并释放标签页句柄',
     {
-      taskName: z.string().min(1).describe('要结束的 Tabbit 任务名称'),
-      discard: z.boolean().optional().describe('为 true 时关闭本任务新建的临时标签页'),
-      instanceId: z.string().optional().describe('可选：指定 TABBIT_PLAYWRIGHT_INSTANCE ID'),
+      taskName: z.string().min(1),
+      discard: z.boolean().optional(),
+      instanceId: z.string().optional(),
     },
+    { destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async (args) => {
       const data = await api('/api/tabbit/finish', {
         method: 'POST',
@@ -830,7 +997,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
   // macOS Native Desktop Computer Use MCP Tools
   if (allowTool('desktop_status')) server.tool(
     'desktop_status',
-    '获取本机桌面 Computer Use 状态：辅助功能授权、屏幕逻辑分辨率、缩放比与当前前台应用名称。',
+    '查看桌面辅助功能授权、分辨率与前台应用',
     {},
     async () => {
       const data = await api('/api/computer/status');
@@ -840,7 +1007,7 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('desktop_screenshot')) server.tool(
     'desktop_screenshot',
-    '截取本机屏幕 PNG 并返回本地路径（可用 read_file 看图定位桌面控件坐标）及屏幕逻辑宽高。',
+    '截取屏幕 PNG 并内联返回图像与逻辑尺寸',
     {
       region: z
         .object({
@@ -849,25 +1016,46 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
           width: z.number(),
           height: z.number(),
         })
-        .optional()
-        .describe('可选：仅截取指定逻辑矩形区域'),
+        .optional(),
     },
     async ({ region }) => {
-      const data = await api('/api/computer/screenshot', {
+      const data = await api<Record<string, unknown>>('/api/computer/screenshot', {
         method: 'POST',
         body: JSON.stringify({ region }),
       });
-      return okJson(data);
+      const content: Array<
+        { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+      > = [{ type: 'text', text: JSON.stringify(data, null, 2) }];
+
+      if (data.ok === true && typeof data.url === 'string' && data.url) {
+        try {
+          const imgRes = await fetch(`${daemonUrl}${data.url}`);
+          if (imgRes.ok) {
+            const buf = Buffer.from(await imgRes.arrayBuffer());
+            if (buf.length > 0 && buf.length <= 3_700_000) {
+              content.push({
+                type: 'image',
+                data: buf.toString('base64'),
+                mimeType: imgRes.headers.get('content-type')?.split(';')[0] || 'image/png',
+              });
+            }
+          }
+        } catch {
+          // non-fatal: metadata with filePath and url is already included above
+        }
+      }
+
+      return { content };
     }
   );
 
   if (allowTool('desktop_click')) server.tool(
     'desktop_click',
-    '在桌面逻辑像素坐标 (x, y) 执行鼠标左键/右键/双击（需授予辅助功能权限，只读角色禁止调用）。',
+    '在逻辑坐标 (x, y) 执行鼠标点击',
     {
-      x: z.number().describe('屏幕逻辑 X 坐标'),
-      y: z.number().describe('屏幕逻辑 Y 坐标'),
-      mode: z.enum(['left', 'right', 'double']).optional().describe('点击类型，默认 left'),
+      x: z.number(),
+      y: z.number(),
+      mode: z.enum(['left', 'right', 'double']).optional(),
     },
     async ({ x, y, mode }) => {
       const data = await api('/api/computer/click', {
@@ -880,12 +1068,12 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('desktop_scroll')) server.tool(
     'desktop_scroll',
-    '在桌面坐标 (x, y) 执行滚轮滚动（dy 负值向下滚动，正值向上滚动）。',
+    '在坐标 (x, y) 滚轮滚动（dy 负值向下）',
     {
-      x: z.number().describe('屏幕逻辑 X 坐标'),
-      y: z.number().describe('屏幕逻辑 Y 坐标'),
-      dx: z.number().default(0).describe('水平像素偏移'),
-      dy: z.number().default(-120).describe('垂直像素偏移（负值向下）'),
+      x: z.number(),
+      y: z.number(),
+      dx: z.number().default(0),
+      dy: z.number().default(-120),
     },
     async ({ x, y, dx, dy }) => {
       const data = await api('/api/computer/scroll', {
@@ -898,9 +1086,9 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('desktop_type')) server.tool(
     'desktop_type',
-    '向当前焦点窗口输入中英文文本（通过 Unicode CGEvent 发送）。',
+    '向当前焦点窗口输入文本',
     {
-      text: z.string().min(1).describe('要输入的文本内容'),
+      text: z.string().min(1),
     },
     async ({ text }) => {
       const data = await api('/api/computer/type', {
@@ -913,9 +1101,9 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('desktop_key')) server.tool(
     'desktop_key',
-    '向当前焦点窗口发送快捷键或控制键，如 "enter"、"escape"、"tab"、"cmd+c"、"cmd+v"、"cmd+space"。',
+    '发送按键或快捷键（如 "enter"、"cmd+v"）',
     {
-      combo: z.string().min(1).describe('按键或组合键，如 "cmd+v" 或 "enter"'),
+      combo: z.string().min(1),
     },
     async ({ combo }) => {
       const data = await api('/api/computer/key', {
@@ -928,9 +1116,9 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('desktop_open_app')) server.tool(
     'desktop_open_app',
-    '打开或切到前台指定 macOS 应用（相当于 open -a），如 "Tabbit"、"Finder"、"Notes"。',
+    '打开或切到前台指定 macOS 应用',
     {
-      appName: z.string().min(1).describe('应用名称'),
+      appName: z.string().min(1),
     },
     async ({ appName }) => {
       const data = await api('/api/computer/open-app', {
@@ -943,18 +1131,15 @@ export function createCoveMcpServer(context: CoveMcpContext): McpServer {
 
   if (allowTool('pmo_report')) server.tool(
     'pmo_report',
-    '向全局 PMO 指挥台主动上报专才/Task Lead 遇到的阻断、环境故障、风险预警或关键异常；severity 为 blocker/error 时默认自动唤醒 PMO 介入处置。',
+    '向 PMO 上报阻断或异常（blocker/error 默认自动唤醒 PMO）',
     {
       projectId: z.string().optional(),
-      goalId: z.string().optional().describe('关联 Goal ID；留空则使用当前会话所属 Goal'),
-      sessionId: z.string().optional().describe('上报来源会话 ID；默认当前会话'),
-      severity: z
-        .enum(['info', 'warning', 'blocker', 'error'])
-        .default('blocker')
-        .describe('问题严重度：blocker/error 将立即唤醒 PMO；warning/info 仅记入同步'),
-      summary: z.string().min(1).max(400).describe('一句话说清遇到的核心阻断或异常'),
-      detail: z.string().max(4000).optional().describe('可选：报错详情、命令输出或恢复建议'),
-      wakePmo: z.boolean().default(true).describe('是否在阻断/异常时立即唤醒 PMO 自动处置'),
+      goalId: z.string().optional(),
+      sessionId: z.string().optional(),
+      severity: z.enum(['info', 'warning', 'blocker', 'error']).default('blocker'),
+      summary: z.string().min(1).max(400),
+      detail: z.string().max(4000).optional(),
+      wakePmo: z.boolean().default(true),
     },
     async ({ projectId, goalId, sessionId, severity, summary, detail, wakePmo }) => {
       const pid = await resolveProjectId(projectId);

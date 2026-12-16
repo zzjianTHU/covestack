@@ -13,7 +13,7 @@ description: 使用 CoveStack 内置的 macOS Computer Use MCP 工具（desktop_
 
 ## 标准闭环步骤
 1. `desktop_status()`：检查辅助功能权限（`accessibilityTrusted`）、屏幕逻辑分辨率（`screenWidth` x `screenHeight`）与当前前台应用。
-2. `desktop_screenshot()`：截屏并获取 PNG 本地路径，用 `read_file` 看图定位目标控件的**逻辑像素坐标**。
+2. `desktop_screenshot()`：截屏并直接内联返回 PNG 图像（同时返回本地路径备用），看图定位目标控件的**逻辑像素坐标**。
 3. 执行动作：
    - `desktop_open_app({ appName: "Notes" })` 切换或打开应用
    - `desktop_click({ x, y, mode: "left" | "right" | "double" })`

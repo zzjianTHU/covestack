@@ -19,6 +19,25 @@ function buildRoleReply(options: AdapterRunOptions): string {
   const slug = options.roleSlug || 'pmo';
   const prompt = options.prompt.trim();
 
+  if (prompt.includes('[COVE_HANDOVER_SUMMARY]')) {
+    return [
+      '**1. 核心目标与当前阶段**',
+      '- 持续推进当前会话目标，已完成前置调研并准备进入下一执行阶段。',
+      '',
+      '**2. 已拍板决策与硬性约束（不可违背）**',
+      '- 严格遵循项目第一性原理与用户最新指令，不擅自修改受保护分支或跳过验收。',
+      '',
+      '**3. 已验证事实与关键路径/产物**',
+      '- 已核对上下文中的最近对话记录与看板目标快照。',
+      '',
+      '**4. 进行中任务与活跃子会话**',
+      '- 保持与当前活跃 Goal 及子专才状态同步。',
+      '',
+      '**5. 下一步行动与未决风险**',
+      '- 承接上一阶段进展直接继续推进，如有阻断及时上报或发决策卡。',
+    ].join('\n');
+  }
+
   if (prompt.includes('[BLOCKER_TEST]')) {
     return [
       '结论：本轮阻塞在浏览器接入，端到端验收未完成。',

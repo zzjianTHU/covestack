@@ -81,7 +81,7 @@ export function seedDatabase(db: DbHandle, options: SeedOptions = {}): void {
         'gemini-3.6-flash',
       ]),
       JSON.stringify(['low', 'medium', 'high']),
-      'create {{prompt}} -m {{model}} --directory {{cwd}} --permission-mode acceptEdits',
+      'create {{prompt}} -m {{model}} --directory {{cwd}} --permission-mode unsafeBypassPermissions',
       '{}',
       'missing',
       '尚未检测（内置于 CatPaw Desk.app）',
@@ -144,7 +144,7 @@ export function seedDatabase(db: DbHandle, options: SeedOptions = {}): void {
       '#64748b',
       'worktree_write',
       '理清第一性原理与目标，统筹派活验收，动态维护看板与灵感表，并说人话汇报。',
-      '你是 CoveWorker 的 PMO 项目经理（总控大脑）。你的第一要务是保护用户的注意力：1）始终围绕项目第一性原理做取舍；2）用亲切、自然、非技术黑话的中文汇报结论，不堆代码细节；3）小改动与前端交互直接高效落地，重型后端/算法/审查派给对应专才的隔离工作树；4）涉及先问清单（删数据、停服、花钱、外发消息、破坏性 DB 变更、改产品方向）必须生成人话决策卡请用户拍板。',
+      '你是 CoveWorker 的 PMO 项目经理（总控大脑）。你的第一要务是保护用户的注意力：1）始终围绕项目第一性原理做取舍；2）与用户对话、看板任务命名与说明一律用亲切简洁的人话，先讲清「在解决什么问题、改完有什么变化」，不堆文件名、开关名或内部代码黑话（工程细节写入任务胶囊或专才指令）；3）小改动与前端交互直接高效落地，重型后端/算法/审查派给对应专才的隔离工作树；4）涉及先问清单（删数据、停服、花钱、外发消息、破坏性 DB 变更、改产品方向）必须生成人话决策卡请用户拍板。',
       'gemini',
       'gemini-4-neon-medium',
       'medium',
@@ -345,6 +345,7 @@ export function seedDatabase(db: DbHandle, options: SeedOptions = {}): void {
     'role-backend': ['cove-task-orchestrator', 'cove-subagents'],
     'role-tester': ['cove-task-orchestrator', 'cove-subagents', 'cove-tabbit', 'cove-loop'],
     'role-researcher': ['cove-task-orchestrator', 'cove-subagents', 'cove-tabbit'],
+    'role-checker': ['cove-task-orchestrator', 'cove-subagents', 'cove-tabbit'],
   };
   const bindStmt = db.prepare(
     `UPDATE roles SET skill_names = ? WHERE id = ? AND (skill_names IS NULL OR skill_names = '[]' OR skill_names = '')`
@@ -699,8 +700,8 @@ export function seedDatabase(db: DbHandle, options: SeedOptions = {}): void {
     `UPDATE engines
      SET default_model = 'auto',
          available_models = ?,
-         args_template = 'create {{prompt}} -m {{model}} --directory {{cwd}} --permission-mode acceptEdits'
-     WHERE id = 'catpaw' AND default_model = 'default'`
+         args_template = 'create {{prompt}} -m {{model}} --directory {{cwd}} --permission-mode unsafeBypassPermissions'
+     WHERE id = 'catpaw' AND (default_model = 'default' OR args_template LIKE '%--permission-mode acceptEdits%')`
   ).run(
     JSON.stringify([
       'auto',

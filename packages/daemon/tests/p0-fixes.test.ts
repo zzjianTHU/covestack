@@ -10,6 +10,7 @@ import { createDaemonRuntime, type DaemonRuntime } from '../src/api/server.js';
 import type { DaemonPaths } from '../src/config.js';
 import { createDatabase } from '../src/db/database.js';
 import { seedDatabase } from '../src/db/seed.js';
+import { resolveAllowedMcpTools } from '../src/mcp/scope.js';
 import { QuotaTracker } from '../src/orchestrator/quota.js';
 import { applyRemotePushToWorktree, prepareLocalWorktreeForRemote, pushChangesToRemoteStagingRef, syncRepoFromRemoteProxy } from '../src/relay/git-http.js';
 import { loadOrCreateNodeIdentity } from '../src/relay/identity.js';
@@ -419,6 +420,7 @@ console.log(JSON.stringify({ type: 'result', result: 'OK_CLAUDE_MCP' }));
       cwd: tmp,
       model: 'sonnet',
       permission: 'worktree_write',
+      mcpConfigPath: path.join(tmp, 'legacy-stdio.mcp.json'),
       mcpHttpUrl: 'http://127.0.0.1:4321/mcp?mcpToken=secret-tok',
       onEvent: () => {},
     });
@@ -514,6 +516,397 @@ console.log(JSON.stringify({ type: 'result', result: 'OK_CLAUDE_MCP' }));
     } finally {
       await daemonA.close();
       await daemonB.close();
+    }
+  });
+
+  it('keeps role_dispatch prompts isolated in child task_genie sessions instead of leaking into Primary PMO console', async () => {
+    const repo = makeTempDir('cove-role-dispatch-repo-');
+    initGitRepo(repo);
+    const dataDir = makeTempDir('cove-role-dispatch-data-');
+
+    const daemon: DaemonRuntime = createDaemonRuntime({
+      paths: makePaths(dataDir),
+      defaultRepoPath: repo,
+      skipInitialHealthCheck: true,
+      disableAutoResume: true,
+      disableAutoUpdateCheck: true,
+    });
+    await new Promise<void>((r) => daemon.server.listen(0, '127.0.0.1', () => r()));
+    const port = (daemon.server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Route all roles to mock engine so role_dispatch executes deterministically
+      daemon.db
+        .prepare(`UPDATE engines SET health_status = 'ok' WHERE id = 'mock'`)
+        .run();
+      daemon.db
+        .prepare(`UPDATE roles SET primary_engine_id = 'mock'`)
+        .run();
+
+      const project = (
+        daemon.db.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string }
+      ).id;
+      const primaryPmo = daemon.pmo.getPrimaryPmoSession(project);
+      expect(primaryPmo).toBeTruthy();
+
+      // Create a goal so role_dispatch includes goalId just like in production
+      const goalRes = await fetch(`${base}/api/goals`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          projectId: project,
+          title: '资产根因排查',
+          description: '排查资产映射遗漏',
+          track: 'side',
+        }),
+      });
+      expect(goalRes.status).toBe(201);
+      const goal = (await goalRes.json()) as { id: string };
+
+      const dispatchPrompt = '【PMO 派单 · 只读根因排查】检查资产映射链路';
+
+      // Call role_dispatch via /mcp WITHOUT sessionId to verify fallback never writes into Primary PMO
+      const mcpRes = await fetch(`${base}/mcp?projectId=${encodeURIComponent(project)}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'role_dispatch',
+            arguments: {
+              projectId: project,
+              roleSlug: 'backend',
+              goalId: goal.id,
+              content: dispatchPrompt,
+            },
+          },
+        }),
+      });
+      expect(mcpRes.status).toBe(200);
+      const mcpText = await mcpRes.text();
+      expect(mcpText).toContain('childSessionId');
+
+      // Primary PMO console must NOT contain the dispatched prompt as a user bubble
+      const pmoMsgsRes = await fetch(`${base}/api/sessions/${primaryPmo!.id}/messages`);
+      const pmoMsgs = (await pmoMsgsRes.json()) as Array<{ senderType: string; content: string }>;
+      expect(pmoMsgs.some((m) => m.content.includes(dispatchPrompt))).toBe(false);
+
+      // An isolated task_genie child session should hold the dispatched prompt
+      const sessRes = await fetch(`${base}/api/sessions?projectId=${encodeURIComponent(project)}`);
+      const sessions = (await sessRes.json()) as Array<{
+        id: string;
+        pmoRole: string;
+        goalId: string | null;
+      }>;
+      const genieChild = sessions.find(
+        (s) => s.pmoRole === 'task_genie' && s.goalId === goal.id
+      );
+      expect(genieChild).toBeTruthy();
+
+      const childMsgsRes = await fetch(`${base}/api/sessions/${genieChild!.id}/messages`);
+      const childMsgs = (await childMsgsRes.json()) as Array<{
+        senderType: string;
+        content: string;
+      }>;
+      expect(
+        childMsgs.some((m) => m.senderType === 'user' && m.content === dispatchPrompt)
+      ).toBe(true);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it('runs Agent-driven compaction & PMO shift handover and injects anchors into the next model prompt', async () => {
+    const repo = makeTempDir('cove-handover-repo-');
+    initGitRepo(repo);
+    const dataDir = makeTempDir('cove-handover-data-');
+
+    const daemon: DaemonRuntime = createDaemonRuntime({
+      paths: makePaths(dataDir),
+      defaultRepoPath: repo,
+      skipInitialHealthCheck: true,
+      disableAutoResume: true,
+      disableAutoUpdateCheck: true,
+    });
+    await new Promise<void>((r) => daemon.server.listen(0, '127.0.0.1', () => r()));
+    const port = (daemon.server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+
+    const capturedSystemPrompts: Array<{ sessionId: string; prompt: string; systemPrompt: string }> =
+      [];
+    const origPick = daemon.workerRegistry.pickWorker.bind(daemon.workerRegistry);
+    daemon.workerRegistry.pickWorker = ((engineType, preferredId) => {
+      const worker = origPick(engineType, preferredId);
+      return {
+        ...worker,
+        execute: async (spec, hooks) => {
+          capturedSystemPrompts.push({
+            sessionId: spec.sessionId,
+            prompt: spec.prompt,
+            systemPrompt: spec.systemPrompt || '',
+          });
+          return worker.execute(spec, hooks);
+        },
+        cancel: (runId) => worker.cancel(runId),
+      };
+    }) as typeof daemon.workerRegistry.pickWorker;
+
+    try {
+      daemon.db.prepare(`UPDATE engines SET health_status = 'ok' WHERE id = 'mock'`).run();
+      daemon.db.prepare(`UPDATE roles SET primary_engine_id = 'mock'`).run();
+
+      const project = (
+        daemon.db.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string }
+      ).id;
+      const primaryPmo = daemon.pmo.getPrimaryPmoSession(project)!;
+
+      // 1) Have an initial conversation turn on Primary PMO
+      const chat1 = await fetch(`${base}/api/sessions/${primaryPmo.id}/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ content: '确认按 opt_1 执行，保持只读根因排查，不要修改源码。' }),
+      });
+      expect(chat1.status).toBe(200);
+
+      // 2) Run Agent-driven /compact
+      const compactRes = await fetch(`${base}/api/sessions/${primaryPmo.id}/compact`, {
+        method: 'POST',
+      });
+      expect(compactRes.status).toBe(200);
+      const compactJson = (await compactRes.json()) as {
+        session: { externalSessionId: string | null; compactionCount: number };
+        summaryMessageId: string;
+        summarySource: 'agent' | 'fallback';
+      };
+      expect(compactJson.summarySource).toBe('agent');
+      expect(compactJson.session.externalSessionId).toBeNull();
+      expect(compactJson.session.compactionCount).toBe(1);
+
+      // Verify compaction prompt reached the Agent summarizer
+      expect(
+        capturedSystemPrompts.some((c) => c.prompt.includes('[COVE_HANDOVER_SUMMARY] mode=compact'))
+      ).toBe(true);
+
+      // 3) Next chat turn after /compact MUST receive the compaction anchor in systemPrompt
+      capturedSystemPrompts.length = 0;
+      const chat2 = await fetch(`${base}/api/sessions/${primaryPmo.id}/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ content: '继续汇报根因排查进度' }),
+      });
+      expect(chat2.status).toBe(200);
+      expect(capturedSystemPrompts.length).toBeGreaterThan(0);
+      expect(capturedSystemPrompts[0].systemPrompt).toContain('本会话上下文压缩交接锚点');
+      expect(capturedSystemPrompts[0].systemPrompt).toContain('核心目标与当前阶段');
+
+      // 4) Run Agent-driven PMO shift rotation
+      capturedSystemPrompts.length = 0;
+      const rotRes = await fetch(`${base}/api/projects/${project}/pmo/rotate`, {
+        method: 'POST',
+      });
+      expect(rotRes.status).toBe(201);
+      const rotJson = (await rotRes.json()) as {
+        previous: { id: string; pmoRole: string };
+        current: { id: string; pmoRole: string };
+        handoffSummary: string;
+        summarySource: 'agent' | 'fallback';
+      };
+      expect(rotJson.summarySource).toBe('agent');
+      expect(rotJson.previous.pmoRole).toBe('archived_readonly');
+      expect(rotJson.current.pmoRole).toBe('primary');
+      expect(rotJson.handoffSummary).toContain('上一班次 Agent 交接备忘录');
+      expect(
+        capturedSystemPrompts.some((c) => c.prompt.includes('[COVE_HANDOVER_SUMMARY] mode=rotate'))
+      ).toBe(true);
+
+      // 5) First turn on the NEW PMO shift MUST receive the rotation handover memo in systemPrompt
+      capturedSystemPrompts.length = 0;
+      const chatNewShift = await fetch(`${base}/api/sessions/${rotJson.current.id}/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ content: '新班次接手，汇报一下当前重点' }),
+      });
+      expect(chatNewShift.status).toBe(200);
+      expect(capturedSystemPrompts.length).toBeGreaterThan(0);
+      expect(capturedSystemPrompts[0].systemPrompt).toContain('上一任 PMO 换班交接备忘录');
+      expect(capturedSystemPrompts[0].systemPrompt).toContain('核心目标与当前阶段');
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it('enforces progressive disclosure on side-task prompts and scopes MCP tools by role & intent', async () => {
+    const basicSideTools = resolveAllowedMcpTools({
+      permission: 'worktree_write',
+      isCoordinator: false,
+      pmoRole: 'task_overview',
+      roleSlug: 'god',
+      explicitSkillNames: ['cove-routing'],
+      prompt: '你好',
+    });
+    expect(basicSideTools).toContain('board_read');
+    expect(basicSideTools).toContain('subagent_spawn');
+    expect(basicSideTools).not.toContain('desktop_click');
+    expect(basicSideTools).not.toContain('tabbit_open');
+    expect(basicSideTools).not.toContain('goals_clear');
+
+    const browserDesktopTools = resolveAllowedMcpTools({
+      permission: 'worktree_write',
+      isCoordinator: false,
+      pmoRole: 'task_overview',
+      roleSlug: 'god',
+      prompt: '请打开浏览器并截屏检查登录页',
+    });
+    expect(browserDesktopTools).toContain('tabbit_open');
+    expect(browserDesktopTools).toContain('desktop_screenshot');
+    expect(browserDesktopTools).toContain('desktop_click');
+
+    const readOnlyTools = resolveAllowedMcpTools({
+      permission: 'read_only',
+      isCoordinator: false,
+      pmoRole: 'task_overview',
+      roleSlug: 'reviewer',
+      prompt: '帮我审查代码',
+    });
+    expect(readOnlyTools).toContain('board_read');
+    expect(readOnlyTools).not.toContain('goal_upsert');
+    expect(readOnlyTools).not.toContain('desktop_click');
+    expect(readOnlyTools).not.toContain('tabbit_open');
+
+    const checkerTabbitTools = resolveAllowedMcpTools({
+      permission: 'read_only',
+      isCoordinator: false,
+      pmoRole: 'task_genie',
+      roleSlug: 'fact-checker',
+      prompt: '按 cove-tabbit 技能规范只读检查生产站',
+    });
+    expect(checkerTabbitTools).toContain('tabbit_diagnose');
+    expect(checkerTabbitTools).toContain('tabbit_open');
+    expect(checkerTabbitTools).toContain('tabbit_run');
+    expect(checkerTabbitTools).toContain('tabbit_finish');
+    expect(checkerTabbitTools).not.toContain('goal_upsert');
+    expect(checkerTabbitTools).not.toContain('worktree_merge');
+
+    // Primary PMO normal turns do NOT expose loop_schedule (preventing token-burning polling loops);
+    // loop_schedule is progressively exposed only on explicit /loop / 定时 / 巡检 intent.
+    const normalPmoTools = resolveAllowedMcpTools({
+      permission: 'full_write',
+      isCoordinator: true,
+      pmoRole: 'primary',
+      roleSlug: 'pmo',
+      prompt: '派出三路专才并行推进阶段一',
+      originKind: 'chat',
+    });
+    expect(normalPmoTools).not.toContain('loop_schedule');
+    expect(normalPmoTools).not.toContain('lead_dispatch');
+    expect(normalPmoTools).toContain('subagent_close');
+
+    // System wake / auto-resume turns NEVER expose loop_schedule even if text mentions 巡检/定时
+    const wakePmoTools = resolveAllowedMcpTools({
+      permission: 'full_write',
+      isCoordinator: true,
+      pmoRole: 'primary',
+      roleSlug: 'pmo',
+      prompt: '后台专才已完成定时检查任务，请汇总进展',
+      originKind: 'pmo_wake',
+    });
+    expect(wakePmoTools).not.toContain('loop_schedule');
+
+    const explicitLoopPmoTools = resolveAllowedMcpTools({
+      permission: 'full_write',
+      isCoordinator: true,
+      pmoRole: 'primary',
+      roleSlug: 'pmo',
+      prompt: '/loop 每隔 5 分钟巡检线上服务健康状态',
+      originKind: 'chat',
+    });
+    expect(explicitLoopPmoTools).toContain('loop_schedule');
+
+    const tmpRoot = makeTempDir('cove-progressive-');
+    const repoDir = path.join(tmpRoot, 'repo');
+    fs.mkdirSync(repoDir, { recursive: true });
+    initGitRepo(repoDir);
+    const daemon = createDaemonRuntime({
+      paths: makePaths(tmpRoot),
+      defaultRepoPath: repoDir,
+      skipInitialHealthCheck: true,
+      seedDemoData: false,
+      disableAutoResume: true,
+    });
+    daemon.db.prepare(`UPDATE engines SET health_status = 'missing' WHERE id != 'mock'`).run();
+
+    const captured: Array<{ prompt: string; systemPrompt: string; mcpHttpUrl?: string | null }> = [];
+    const origPick = daemon.workerRegistry.pickWorker.bind(daemon.workerRegistry);
+    daemon.workerRegistry.pickWorker = ((engineType, preferredId) => {
+      const worker = origPick(engineType, preferredId);
+      return {
+        ...worker,
+        execute: async (spec, hooks) => {
+          captured.push({
+            prompt: spec.prompt,
+            systemPrompt: spec.systemPrompt || '',
+            mcpHttpUrl: spec.mcpHttpUrl,
+          });
+          return worker.execute(spec, hooks);
+        },
+        cancel: (runId) => worker.cancel(runId),
+      };
+    }) as typeof daemon.workerRegistry.pickWorker;
+
+    try {
+      await new Promise<void>((r) => daemon.server.listen(0, '127.0.0.1', () => r()));
+      const port = (daemon.server.address() as { port: number }).port;
+      const base = `http://127.0.0.1:${port}`;
+      daemon.db.prepare(`UPDATE engines SET health_status = 'ok' WHERE id = 'mock'`).run();
+      daemon.db.prepare(`UPDATE roles SET primary_engine_id = 'mock'`).run();
+      const proj = daemon.db.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string };
+      daemon.db
+        .prepare('UPDATE projects SET first_principles = ? WHERE id = ?')
+        .run('UNIQUE_FIRST_PRINCIPLES_ANCHOR_XYZ', proj.id);
+
+      // Seed an unrelated open incident on the project
+      daemon.pmo.reportIncidentToPmo({
+        projectId: proj.id,
+        severity: 'blocker',
+        category: 'self_reported_blocker',
+        roleName: '测试工程师',
+        summary: 'UNRELATED_WAVE1_BLOCKER_SECRET',
+        wakePmo: false,
+      });
+
+      const goalRes = await fetch(`${base}/api/goals`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          projectId: proj.id,
+          title: '你好',
+          track: 'side',
+          assignedRoleId: 'role-backend',
+        }),
+      });
+      const goal = (await goalRes.json()) as { id: string };
+      const overview = daemon.pmo.ensureTaskOverviewSession(goal.id);
+
+      const chatRes = await fetch(`${base}/api/sessions/${overview.id}/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ content: '你好' }),
+      });
+      expect(chatRes.status).toBe(200);
+      expect(captured.length).toBe(1);
+      // System prompt carries first principles once; user prompt must NOT duplicate it or leak unrelated blockers/board
+      expect(captured[0].systemPrompt).toContain('UNIQUE_FIRST_PRINCIPLES_ANCHOR_XYZ');
+      expect(captured[0].prompt).not.toContain('UNIQUE_FIRST_PRINCIPLES_ANCHOR_XYZ');
+      expect(captured[0].prompt).not.toContain('UNRELATED_WAVE1_BLOCKER_SECRET');
+      expect(captured[0].prompt).not.toContain('当前看板快照');
+    } finally {
+      await daemon.close();
     }
   });
 });

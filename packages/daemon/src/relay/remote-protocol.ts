@@ -15,6 +15,7 @@ export const REMOTE_FRIEND_MCP_ALLOWED_TOOLS = new Set([
   'pmo_report',
   'subagent_spawn',
   'subagent_send',
+  'subagent_read',
   'genie_list',
   'worktree_diff',
   'artifact_read',
@@ -43,12 +44,36 @@ export const REMOTE_SELF_24X7_MCP_ALLOWED_TOOLS = new Set([
   'desktop_open_app',
 ]);
 
+export const REMOTE_FRIEND_APPROVAL_REQUIRED_TOOLS = new Set([
+  'tabbit_run',
+  'subagent_spawn',
+  'subagent_send',
+]);
+
 export const REMOTE_MCP_ALLOWED_TOOLS = REMOTE_FRIEND_MCP_ALLOWED_TOOLS;
 
 export function getAllowedRemoteMcpTools(trustTier: RemoteTrustTier): Set<string> {
   return trustTier === 'self_24x7'
     ? REMOTE_SELF_24X7_MCP_ALLOWED_TOOLS
     : REMOTE_FRIEND_MCP_ALLOWED_TOOLS;
+}
+
+export function getApprovalRequiredRemoteMcpTools(trustTier: RemoteTrustTier): Set<string> {
+  return trustTier === 'self_24x7' ? new Set() : REMOTE_FRIEND_APPROVAL_REQUIRED_TOOLS;
+}
+
+/**
+ * Effective trust tier is the strict intersection (least privilege) of local authorization
+ * and remote reported tier: a remote peer can NEVER escalate local permissions.
+ */
+export function resolveEffectiveTrustTier(
+  localTier: RemoteTrustTier,
+  peerReportedTier?: RemoteTrustTier
+): RemoteTrustTier {
+  if (localTier === 'friend' || peerReportedTier === 'friend') {
+    return 'friend';
+  }
+  return 'self_24x7';
 }
 
 export type PeerToHostFrame =

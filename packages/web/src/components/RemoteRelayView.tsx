@@ -637,7 +637,7 @@ export const RemoteRelayView: React.FC = () => {
                 <span className="text-sm font-semibold text-[var(--cw-text)]">开放本机 CLI 算力</span>
                 <InfoTooltip
                   label="本机 CLI 共享"
-                  content="好友模式下默认开启 macOS 沙箱与每日限额护栏，对端代码通过加密/中继按分支拉取，绝不泄露本机其他目录。"
+                  content="好友模式下启用配额护栏与 API Key 隔离代理；macOS 额外开启工作区写隔离与敏感目录拦截（OAuth 模式需放行本机登录态，非 macOS 无 OS 级文件沙箱，建议仅向熟人开放）。"
                 />
               </div>
 

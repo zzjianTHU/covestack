@@ -578,3 +578,42 @@ export function materializeCliApiProfile(params: {
     },
   };
 }
+
+/**
+ * Re-probe live `/models` for an existing API-to-CLI profile engine using its stored credentials.
+ * Returns an empty array if the engine is not an API profile or if probing fails.
+ */
+export async function probeApiProfileModels(engine: EngineConfig): Promise<string[]> {
+  const env = engine.envVars;
+  if (!env) return [];
+
+  const provider = env.COVE_API_PROVIDER;
+  const anthropicKey = env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN;
+  if (provider === 'anthropic' || (engine.type === 'claude' && anthropicKey)) {
+    const baseUrl = env.ANTHROPIC_BASE_URL || env.COVE_API_BASE_URL || 'https://api.anthropic.com';
+    if (!anthropicKey) return [];
+    const probe = await probeAnthropicCompatible(baseUrl, anthropicKey);
+    return probe.ok ? probe.models : [];
+  }
+
+  const geminiKey = env.GEMINI_API_KEY;
+  if (provider === 'gemini' || (engine.type === 'gemini' && geminiKey)) {
+    const baseUrl =
+      env.GOOGLE_GEMINI_BASE_URL ||
+      env.COVE_API_BASE_URL ||
+      'https://generativelanguage.googleapis.com';
+    if (!geminiKey) return [];
+    const probe = await probeGeminiCompatible(baseUrl, geminiKey);
+    return probe.ok ? probe.models : [];
+  }
+
+  const openaiKey = env.OPENAI_API_KEY;
+  if (provider === 'openai' || (engine.type === 'codex' && openaiKey)) {
+    const baseUrl = env.OPENAI_BASE_URL || env.COVE_API_BASE_URL || 'https://api.openai.com/v1';
+    if (!openaiKey) return [];
+    const probe = await probeOpenAiCompatible(baseUrl, openaiKey);
+    return probe.ok ? probe.models : [];
+  }
+
+  return [];
+}

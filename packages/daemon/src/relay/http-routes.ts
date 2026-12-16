@@ -433,6 +433,7 @@ export function registerRelayRoutes(options: {
     if (runtime.connected && config.relayUrl.trim()) {
       const ticket = pairingManager.createTicket({
         kind: 'friend_cli',
+        trustTier: policy.trustTier,
         ttlSec: 300,
         dailyRunLimit: policy.defaultDailyRunLimit,
         dailyTokenLimit: policy.defaultDailyTokenLimit,
@@ -454,7 +455,8 @@ export function registerRelayRoutes(options: {
     const issued = pairingManager.issueInstantDirectDeviceToken({
       displayName:
         body.label?.trim() ||
-        (policy.trustTier === 'self_24x7' ? '24×7 一键接入' : '好友一键接入'),
+        (policy.trustTier === 'self_24x7' ? '我的设备一键接入' : '好友设备一键接入'),
+      trustTier: policy.trustTier,
       dailyRunLimit: policy.defaultDailyRunLimit,
       dailyTokenLimit: policy.defaultDailyTokenLimit,
       expiresInHours:

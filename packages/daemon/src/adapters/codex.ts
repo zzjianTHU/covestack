@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import {
   detectRateLimitMessage,
   resolveBinary,
+  resolveHeadlessAdditionalDirs,
   runQuickProbe,
   spawnLineBuffered,
   type AdapterHealthResult,
@@ -62,12 +63,21 @@ export function buildCodexExecArgs(
       ? `[角色规范]\n${options.systemPrompt}\n\n[任务]\n${options.prompt}`
       : options.prompt;
 
-  const sandboxMode =
-    options.permission === 'read_only' || options.permissionPreset === 'read_only'
-      ? 'read-only'
-      : 'workspace-write';
+  const isReadOnly =
+    options.permission === 'read_only' || options.permissionPreset === 'read_only';
+  const sandboxMode = isReadOnly ? 'read-only' : 'workspace-write';
 
-  const outerSandboxed = Boolean(options.engine.envVars?.COVE_SANDBOX_PROFILE_PATH);
+  const outerSandboxed =
+    Boolean(options.engine.envVars?.COVE_SANDBOX_PROFILE_PATH) &&
+    process.platform === 'darwin' &&
+    fs.existsSync('/usr/bin/sandbox-exec');
+  const bypassSandbox =
+    outerSandboxed || (!isReadOnly && options.permissionPreset === 'skip_confirm');
+  const additionalDirs = resolveHeadlessAdditionalDirs({
+    cwd: options.cwd,
+    additionalDirs: options.additionalDirs,
+    extraEnv: options.engine.envVars,
+  });
 
   const args: string[] = isResume
     ? [
@@ -77,18 +87,24 @@ export function buildCodexExecArgs(
         '--skip-git-repo-check',
         '-c',
         'notify=[]',
-        ...(outerSandboxed
+        ...(bypassSandbox
           ? ['--dangerously-bypass-approvals-and-sandbox']
-          : ['-c', `sandbox_mode="${sandboxMode}"`]),
+          : ['-c', 'approval_policy="never"', '-c', `sandbox_mode="${sandboxMode}"`]),
       ]
     : [
         'exec',
         '--json',
         '--cd',
         options.cwd,
-        ...(outerSandboxed
+        ...(bypassSandbox
           ? ['--dangerously-bypass-approvals-and-sandbox']
-          : ['--sandbox', sandboxMode]),
+          : [
+              '-c',
+              'approval_policy="never"',
+              '--sandbox',
+              sandboxMode,
+              ...additionalDirs.flatMap((dir) => ['--add-dir', dir]),
+            ]),
         '--skip-git-repo-check',
         '-c',
         'notify=[]',

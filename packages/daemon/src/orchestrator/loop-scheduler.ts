@@ -168,6 +168,7 @@ export class LoopScheduler {
           createDecisionRecord(this.db, this.broadcast ?? (() => {}), {
             projectId: job.projectId,
             goalId: job.goalId ?? null,
+            sessionId: job.sessionId ?? null,
             title: '24×7 无人巡检触发进展熔断',
             summary: `${roundErrMsg}（巡检任务：${job.prompt.slice(0, 120)}）`,
             recommendation: '请查看当前进度并确认是否继续自动巡检',
