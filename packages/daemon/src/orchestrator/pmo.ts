@@ -67,6 +67,7 @@ import { WorktreeWriteLock } from '../workers/write-lock.js';
 import type { ContextManager } from './context.js';
 import { createDecisionRecord } from './decisions.js';
 import { buildDomainMemoryPromptBlock } from './domainMemory.js';
+import { buildRsiPromptBlock } from './rsi.js';
 import type { HeartbeatWatchdog } from './heartbeat.js';
 import type { QuotaTracker } from './quota.js';
 
@@ -1051,6 +1052,8 @@ export class PmoOrchestrator {
     recoveryAttempt?: number;
     _isFallbackRetry?: boolean;
     _fallbackNotice?: string;
+    _triedEngineIds?: string[];
+    _retriedFreshThread?: boolean;
   }): Promise<{
     run: TaskRun;
     finalText: string;
@@ -1432,19 +1435,26 @@ export class PmoOrchestrator {
         : '';
 
     const isColdStartTurn = !params.resumeSessionId || switchedEngineMidSession;
+    const isCoordinatorTurn = params.role.isCoordinator || params.session.pmoRole === 'primary';
     const domainMemoryNote =
       isColdStartTurn && capsuleMode !== 'none' && params.session.pmoRole !== 'side_ask'
         ? buildDomainMemoryPromptBlock(this.db, {
             projectId: params.project.id,
             roleSlug: params.role.slug,
-            isCoordinator: params.role.isCoordinator || params.session.pmoRole === 'primary',
+            isCoordinator: isCoordinatorTurn,
             cwd,
           })
+        : '';
+
+    const rsiPolicyNote =
+      isCoordinatorTurn && params.session.pmoRole !== 'side_ask'
+        ? buildRsiPromptBlock(this.db, params.project.id)
         : '';
 
     const controlContextLine = `[CoveWorker 调度上下文] projectId=${params.project.id}, sessionId=${params.session.id}${params.goalId ? `, goalId=${params.goalId}` : ''}, spawnDepth=${params.session.spawnDepth ?? 0}`;
     const extraContextNote = [
       controlContextLine,
+      rsiPolicyNote,
       domainMemoryNote,
       leadProgressNote,
       ...capsuleParts,
@@ -1598,6 +1608,7 @@ export class PmoOrchestrator {
           runId
         );
 
+      this.quotaTracker.clearQuotaStreak(resolution.engine.id);
       this.quotaTracker.recordUsage(
         resolution.engine.id,
         runId,
@@ -1689,7 +1700,9 @@ export class PmoOrchestrator {
         .get(runId) as Record<string, unknown>;
       this.broadcast?.({ type: 'run:status', payload: { run: mapTaskRunRow(failRow) } });
 
-      if (isRateLimited && !params._isFallbackRetry) {
+      const triedEngines = new Set([...(params._triedEngineIds ?? []), resolution.engine.id]);
+      const maxFallbackHops = 5;
+      if (isRateLimited && triedEngines.size <= maxFallbackHops) {
         return {
           retryFallback: true as const,
           retryFreshThread: false as const,
@@ -1702,8 +1715,8 @@ export class PmoOrchestrator {
       const isResumeThreadBroken =
         !isCancelled &&
         Boolean(effectiveResumeSessionId) &&
-        !params._isFallbackRetry &&
-        /thread[-_\s]?store\s+conflict|failed to acquire.*lock|session.*not\s+found|thread.*not\s+found|could not resume|invalid.*session.*id/i.test(
+        !params._retriedFreshThread &&
+        /thread[-_\s]?store\s+conflict|failed to acquire.*lock|session.*not\s+found|thread.*not\s+found|no\s+rollout\s+found|thread\/resume\s+failed|conversation[^\n]*not\s+found|no\s+recorded\s+session|could not resume|invalid.*session.*id/i.test(
           errMsg
         );
       if (isResumeThreadBroken) {
@@ -1731,17 +1744,25 @@ export class PmoOrchestrator {
       : await executeLockedOrParallel(null);
 
     if (outcome.retryFallback) {
+      const nextTried = [...(params._triedEngineIds ?? []), resolution.engine.id];
       const nextRes = this.quotaTracker.resolveEngineForRole(params.role, {
         modelOverride: params.modelOverride,
         effortOverride: params.effortOverride,
       });
-      if (nextRes.engine.id !== resolution.engine.id && nextRes.engine.healthStatus === 'ok') {
-        const notice = `引擎 ${outcome.failedEngineName} 触发限流冷却，已自动由 ${nextRes.engine.name} 接手继续`;
+      if (
+        !nextTried.includes(nextRes.engine.id) &&
+        nextRes.engine.healthStatus === 'ok'
+      ) {
+        const stepNotice = `引擎 ${outcome.failedEngineName} 触发限流/配额冷却，已自动由 ${nextRes.engine.name} 接手继续`;
+        const notice = params._fallbackNotice
+          ? `${params._fallbackNotice}；${stepNotice}`
+          : stepNotice;
         return this.dispatchRoleTask({
           ...params,
           resumeSessionId: null,
           _isFallbackRetry: true,
           _fallbackNotice: notice,
+          _triedEngineIds: nextTried,
         });
       }
       throw outcome.originalError;
@@ -1753,7 +1774,10 @@ export class PmoOrchestrator {
         ...params,
         resumeSessionId: null,
         _isFallbackRetry: true,
-        _fallbackNotice: notice,
+        _retriedFreshThread: true,
+        _fallbackNotice: params._fallbackNotice
+          ? `${params._fallbackNotice}；${notice}`
+          : notice,
       });
     }
 

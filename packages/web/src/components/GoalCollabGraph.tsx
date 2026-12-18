@@ -1,12 +1,19 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   ArrowUpRight,
+  BarChart3,
+  Check,
+  CheckCircle2,
+  Dna,
+  Info,
   Pause,
   Play,
   Radio,
   RotateCcw,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -14,13 +21,18 @@ import type {
   GoalCommEventKind,
   GoalCommNode,
   GoalCommsGraph,
+  RsiProposal,
 } from '@coveworker/shared';
+import { api } from '../lib/api';
+import { useCoveStore } from '../store/useCoveStore';
 import { MascotAvatar } from './MascotAvatar';
 
 interface GoalCollabGraphProps {
   graph: GoalCommsGraph | null;
+  projectId?: string;
   loading?: boolean;
   onSelectSession: (sessionId: string) => void;
+  onRefreshGraph?: () => void;
 }
 
 interface Point {
@@ -46,6 +58,25 @@ function formatTimeAgo(ts: number): string {
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr}h 前`;
   return `${Math.floor(diffHr / 24)}d 前`;
+}
+
+function formatTokensShort(n: number): string {
+  if (!n || n <= 0) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+function formatDurationCompact(ms: number): string {
+  if (!ms || ms <= 0) return '0s';
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  if (min < 60) return remSec > 0 ? `${min}m${remSec}s` : `${min}m`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${hr}h${remMin}m` : `${hr}h`;
 }
 
 function getKindVisual(kind: GoalCommEventKind): {
@@ -207,9 +238,13 @@ function buildEdgeGeometry(from: Point, to: Point, hasReverse: boolean) {
 
 export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
   graph,
+  projectId,
   loading,
   onSelectSession,
+  onRefreshGraph,
 }) => {
+  const { activeProjectId, refreshRoles, showToast } = useCoveStore();
+  const effectiveProjectId = projectId || activeProjectId;
   const uid = useId().replace(/:/g, '');
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 680, height: 274 });
@@ -217,6 +252,54 @@ export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
   const [replayIndex, setReplayIndex] = useState<number | null>(null);
+  const [retrospectOpen, setRetrospectOpen] = useState(false);
+  const [applyingRsiId, setApplyingRsiId] = useState<string | null>(null);
+  const [togglingRuleId, setTogglingRuleId] = useState<string | null>(null);
+
+  const handleApplyProposal = async (proposal: RsiProposal) => {
+    if (!effectiveProjectId || applyingRsiId) return;
+    setApplyingRsiId(proposal.id);
+    try {
+      const res = await api.applyRsiProposal(effectiveProjectId, proposal, graph?.goalId ?? null);
+      if (proposal.kind === 'engine_routing') {
+        await refreshRoles();
+      }
+      showToast(res.message);
+      onRefreshGraph?.();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '应用自进化策略失败');
+    } finally {
+      setApplyingRsiId(null);
+    }
+  };
+
+  const handleToggleRule = async (ruleId: string, nextEnabled: boolean) => {
+    if (!effectiveProjectId || togglingRuleId) return;
+    setTogglingRuleId(ruleId);
+    try {
+      await api.toggleRsiRule(effectiveProjectId, ruleId, nextEnabled);
+      showToast(nextEnabled ? '已启用该调度进化规则' : '已暂停该调度进化规则');
+      onRefreshGraph?.();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '切换进化规则状态失败');
+    } finally {
+      setTogglingRuleId(null);
+    }
+  };
+
+  const handleDeleteRule = async (ruleId: string) => {
+    if (!effectiveProjectId || togglingRuleId) return;
+    setTogglingRuleId(ruleId);
+    try {
+      await api.deleteRsiRule(effectiveProjectId, ruleId);
+      showToast('已移除该调度进化规则');
+      onRefreshGraph?.();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '移除进化规则失败');
+    } finally {
+      setTogglingRuleId(null);
+    }
+  };
 
   useEffect(() => {
     const el = stageRef.current;
@@ -307,6 +390,13 @@ export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
     }
     return result;
   }, [events, nodeById]);
+
+  const maxEdgeCount = useMemo(
+    () => Math.max(1, ...edges.map((e) => e.events.length)),
+    [edges]
+  );
+
+  const retrospect = graph?.retrospect ?? null;
 
   const latestEvent = events.length > 0 ? events[events.length - 1] : null;
   const latestEdgeKey = latestEvent
@@ -405,8 +495,8 @@ export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5 text-[10.5px]">
-          <div className="hidden items-center gap-2.5 text-[var(--cw-text-faint)] sm:flex">
+        <div className="flex items-center gap-2 text-[10.5px]">
+          <div className="hidden items-center gap-2.5 text-[var(--cw-text-faint)] md:flex">
             <span className="inline-flex items-center gap-1">
               <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
               派发
@@ -419,7 +509,42 @@ export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
               阻断
             </span>
+            <span
+              className="inline-flex items-center gap-1 opacity-85"
+              title="连线越粗代表两位成员之间沟通越频繁（主沟通干道）"
+            >
+              <span className="inline-flex items-center gap-0.5">
+                <span className="h-[1.5px] w-2 rounded-full bg-[var(--cw-text-faint)]" />
+                <span className="h-[3.5px] w-2.5 rounded-full bg-[var(--cw-text-muted)]" />
+              </span>
+              线粗=频次
+            </span>
           </div>
+
+          {retrospect && (
+            <button
+              type="button"
+              onClick={() => setRetrospectOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition ${
+                retrospectOpen
+                  ? 'border-violet-400/50 bg-violet-500/20 text-violet-300'
+                  : 'border-[var(--cw-border)] bg-[var(--cw-surface)] text-[var(--cw-text-muted)] hover:border-[var(--cw-border-strong)] hover:text-[var(--cw-text)]'
+              }`}
+              title="查看本任务 Token、并行度、复用率与协同效率复盘"
+            >
+              <BarChart3 className="h-2.5 w-2.5" />
+              <span>效率复盘</span>
+              <span
+                className={`ml-0.5 h-1.5 w-1.5 rounded-full ${
+                  retrospect.rating === 'high'
+                    ? 'bg-emerald-400'
+                    : retrospect.rating === 'good'
+                      ? 'bg-sky-400'
+                      : 'bg-amber-400'
+                }`}
+              />
+            </button>
+          )}
 
           {events.length > 0 && (
             <button
@@ -570,6 +695,18 @@ export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
             const isDefaultLatest = !hasExplicitFocus && latestEdgeKey === edge.key;
             const isDefaultWorkingEdge = !hasExplicitFocus && isLivePair;
 
+            // Frequency-weighted visual encoding: frequent main channels are visibly thicker & brighter
+            const edgeCount = edge.events.length;
+            const trafficWeight =
+              maxEdgeCount <= 1
+                ? 0.25
+                : Math.log2(edgeCount + 1) / Math.log2(maxEdgeCount + 1);
+            const baseStrokeWidth = 1.2 + trafficWeight * 3.4; // 1.2px (rare) -> 4.6px (main trunk)
+            const hasBlockerInEdge = edge.events.some(
+              (ev) => ev.kind === 'blocker' || ev.kind === 'error'
+            );
+            const isHeavyChannel = edgeCount >= 3 || (maxEdgeCount >= 2 && edgeCount === maxEdgeCount);
+
             const isFocused =
               activeEdgeKey === edge.key ||
               (selectedNodeId !== null &&
@@ -583,12 +720,24 @@ export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
                   edge.toSessionId !== selectedNodeId)
               : !isDefaultLatest && !isDefaultWorkingEdge;
 
+            const strokeWidth =
+              replayEdgeKey === edge.key
+                ? Math.max(3.2, baseStrokeWidth + 0.8)
+                : isFocused
+                  ? Math.max(2.2, baseStrokeWidth + 0.45)
+                  : baseStrokeWidth;
+
             const packetDur =
               replayEdgeKey === edge.key
                 ? '1.35s'
                 : isDefaultLatest || isLivePair || isFocused
-                  ? '2.1s'
-                  : '5.2s';
+                  ? `${Math.max(1.7, 2.5 - trafficWeight * 0.6).toFixed(2)}s`
+                  : `${Math.max(3.2, 5.2 - trafficWeight * 1.4).toFixed(2)}s`;
+
+            const packetRadius = Math.min(
+              5,
+              Math.max(2.2, 2.1 + trafficWeight * 1.9 + (isFocused ? 0.6 : 0))
+            );
 
             return (
               <g
@@ -600,7 +749,7 @@ export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
                       ? 0.18
                       : isArchivedEdge
                         ? 0.28
-                        : 0.4
+                        : 0.36 + trafficWeight * 0.28
                     : 1,
                 }}
                 onMouseEnter={() => setHoveredEdgeKey(edge.key)}
@@ -613,57 +762,70 @@ export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
                 }}
               >
                 {/* Invisible wider hit-area for effortless clicking */}
-                <path d={d} fill="none" stroke="transparent" strokeWidth={18} />
+                <path d={d} fill="none" stroke="transparent" strokeWidth={20} />
 
-                {/* Soft glow track when focused, latest, working, or replaying */}
-                {(isFocused || replayEdgeKey === edge.key) && (
+                {/* Soft glow channel: scales with traffic weight so main arteries visibly glow */}
+                {(isFocused || replayEdgeKey === edge.key || isHeavyChannel) && (
                   <path
                     d={d}
                     fill="none"
                     stroke={vis.stroke}
-                    strokeWidth={isDefaultLatest || replayEdgeKey === edge.key ? 6 : 4.5}
-                    strokeOpacity={isDefaultLatest || replayEdgeKey === edge.key ? 0.28 : 0.18}
+                    strokeWidth={strokeWidth + (isDefaultLatest || replayEdgeKey === edge.key ? 4.5 : 3.2)}
+                    strokeOpacity={
+                      isDefaultLatest || replayEdgeKey === edge.key
+                        ? 0.28
+                        : isFocused
+                          ? 0.2
+                          : 0.12
+                    }
                     filter={`url(#${uid}-glow)`}
                   />
                 )}
 
-                {/* Main curved communication line */}
+                {/* Main curved communication line (thickness encodes frequency) */}
                 <path
                   id={pathId}
                   d={d}
                   fill="none"
                   stroke={vis.stroke}
-                  strokeWidth={
-                    isDefaultLatest || replayEdgeKey === edge.key
-                      ? 2.6
-                      : isFocused
-                        ? 2.2
-                        : 1.4
-                  }
-                  strokeOpacity={isFocused ? 0.96 : isArchivedEdge ? 0.48 : 0.6}
+                  strokeWidth={strokeWidth}
+                  strokeLinecap="round"
+                  strokeOpacity={isFocused ? 0.96 : isArchivedEdge ? 0.5 : 0.68 + trafficWeight * 0.2}
                   strokeDasharray={
-                    edge.dominantKind === 'blocker' || isArchivedEdge ? '4 4' : undefined
+                    hasBlockerInEdge || isArchivedEdge ? '5 4' : undefined
                   }
                   markerEnd={`url(#${uid}-arrow-${
                     replayEdgeKey === edge.key && replayEvent ? replayEvent.kind : edge.dominantKind
                   })`}
                 />
 
-                {/* Traveling glowing message packet (only active/focused/non-archived edges keep animated motion to stay calm) */}
+                {/* Primary traveling glowing packet */}
                 {(isFocused || !isArchivedEdge) && (
                   <circle
-                    r={
-                      replayEdgeKey === edge.key || isDefaultLatest
-                        ? 4.2
-                        : isFocused
-                          ? 3.4
-                          : 2.2
-                    }
+                    r={packetRadius}
                     fill={vis.stroke}
-                    fillOpacity={isFocused ? 1 : 0.7}
+                    fillOpacity={isFocused ? 1 : 0.78}
                     filter={`url(#${uid}-glow)`}
                   >
                     <animateMotion dur={packetDur} repeatCount="indefinite" rotate="auto">
+                      <mpath href={`#${pathId}`} />
+                    </animateMotion>
+                  </circle>
+                )}
+
+                {/* Second staggered packet on high-frequency main arteries */}
+                {isHeavyChannel && !isArchivedEdge && (
+                  <circle
+                    r={Math.max(2, packetRadius - 0.9)}
+                    fill={vis.stroke}
+                    fillOpacity={isFocused ? 0.88 : 0.6}
+                  >
+                    <animateMotion
+                      dur={packetDur}
+                      begin={`${(parseFloat(packetDur) / 2).toFixed(2)}s`}
+                      repeatCount="indefinite"
+                      rotate="auto"
+                    >
                       <mpath href={`#${pathId}`} />
                     </animateMotion>
                   </circle>
@@ -856,6 +1018,301 @@ export const GoalCollabGraph: React.FC<GoalCollabGraphProps> = ({
           </div>
         )}
       </div>
+
+      {/* Expandable Efficiency Retrospect Panel (Zero-LLM Real Telemetry) */}
+      {retrospectOpen && retrospect && (
+        <div className="space-y-3 border-t border-[var(--cw-border)]/70 bg-[var(--cw-surface)]/75 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="h-3.5 w-3.5 text-violet-400" />
+              <span className="text-[12px] font-semibold text-[var(--cw-text)]">
+                协同效率复盘
+              </span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  retrospect.rating === 'high'
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : retrospect.rating === 'good'
+                      ? 'bg-sky-500/15 text-sky-400'
+                      : retrospect.rating === 'infra_degraded'
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'bg-amber-500/18 text-amber-400'
+                }`}
+              >
+                {retrospect.ratingLabel}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRetrospectOpen(false)}
+              className="rounded-md p-1 text-[var(--cw-text-faint)] hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* 4 Key Telemetry KPI Cards */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="rounded-xl border border-[var(--cw-border)]/70 bg-[var(--cw-card-soft)] px-2.5 py-2">
+              <div className="text-[10px] text-[var(--cw-text-faint)]">任务总消耗</div>
+              <div className="mt-0.5 font-mono text-[13px] font-semibold text-[var(--cw-text)]">
+                {formatTokensShort(retrospect.totalTokens)}
+                <span className="ml-1 font-sans text-[10px] font-normal text-[var(--cw-text-faint)]">
+                  tokens
+                </span>
+              </div>
+              <div className="text-[9.5px] text-[var(--cw-text-faint)]">
+                {retrospect.totalRuns} 次运行
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--cw-border)]/70 bg-[var(--cw-card-soft)] px-2.5 py-2">
+              <div className="text-[10px] text-[var(--cw-text-faint)]">并行加速比</div>
+              <div className="mt-0.5 font-mono text-[13px] font-semibold text-[var(--cw-text)]">
+                {retrospect.parallelismRatio.toFixed(2)}×
+              </div>
+              <div className="text-[9.5px] text-[var(--cw-text-faint)]">
+                工时 {formatDurationCompact(retrospect.totalWorkMs)} / 活跃{' '}
+                {formatDurationCompact(retrospect.wallSpanMs)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--cw-border)]/70 bg-[var(--cw-card-soft)] px-2.5 py-2">
+              <div className="text-[10px] text-[var(--cw-text-faint)]">上下文续接率</div>
+              <div className="mt-0.5 font-mono text-[13px] font-semibold text-[var(--cw-text)]">
+                {retrospect.reuseRatePct}%
+              </div>
+              <div className="text-[9.5px] text-[var(--cw-text-faint)]">
+                续接 {retrospect.followupCount} · 新派 {retrospect.spawnCount}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--cw-border)]/70 bg-[var(--cw-card-soft)] px-2.5 py-2">
+              <div className="text-[10px] text-[var(--cw-text-faint)]">渠道故障 / 协作阻断</div>
+              <div
+                className={`mt-0.5 font-mono text-[13px] font-semibold ${
+                  (retrospect.infraFailureCount ?? 0) + (retrospect.collabBlockerCount ?? 0) > 0
+                    ? (retrospect.collabBlockerCount ?? 0) > 0
+                      ? 'text-amber-400'
+                      : 'text-rose-400'
+                    : 'text-emerald-400'
+                }`}
+              >
+                {retrospect.infraFailureCount ?? 0}
+                <span className="mx-1 font-sans text-[11px] font-normal text-[var(--cw-text-faint)]">
+                  /
+                </span>
+                {retrospect.collabBlockerCount ?? 0}
+              </div>
+              <div className="text-[9.5px] text-[var(--cw-text-faint)]">
+                渠道故障 {retrospect.infraFailureCount ?? 0} · 真实阻断{' '}
+                {retrospect.collabBlockerCount ?? 0}
+              </div>
+            </div>
+          </div>
+
+          {/* Per-Role Breakdown */}
+          {retrospect.roleStats.length > 0 && (
+            <div className="space-y-1.5 rounded-xl border border-[var(--cw-border)]/70 bg-[var(--cw-card-soft)]/70 p-2.5">
+              <div className="text-[10.5px] font-medium text-[var(--cw-text-faint)]">
+                各角色投入与沟通占比
+              </div>
+              <div className="space-y-1.5">
+                {retrospect.roleStats.map((rs) => (
+                  <div key={`${rs.roleId}-${rs.isPrimaryPmo}`} className="flex items-center gap-2 text-[11px]">
+                    <MascotAvatar
+                      avatarKey={rs.avatarKey}
+                      accentColor={rs.accentColor}
+                      size={18}
+                    />
+                    <span className="w-20 shrink-0 truncate font-medium text-[var(--cw-text)]">
+                      {rs.roleName}
+                    </span>
+                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--cw-surface)]">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${Math.max(
+                            rs.totalTokens > 0 ? 6 : 0,
+                            rs.tokenSharePct
+                          )}%`,
+                          backgroundColor: rs.accentColor || '#38bdf8',
+                        }}
+                      />
+                    </div>
+                    <span className="w-16 shrink-0 text-right font-mono text-[10.5px] text-[var(--cw-text-muted)]">
+                      {formatTokensShort(rs.totalTokens)}
+                    </span>
+                    <span className="hidden w-28 shrink-0 text-right text-[10px] text-[var(--cw-text-faint)] sm:inline">
+                      {rs.sessionCount}会话 · {rs.messageCount}通信
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Automated Retrospect Insights */}
+          <div className="space-y-1.5">
+            {retrospect.insights.map((ins, i) => (
+              <div
+                key={i}
+                className={`flex items-start gap-2 rounded-xl border px-2.5 py-2 text-[11px] ${
+                  ins.level === 'warn'
+                    ? 'border-amber-500/25 bg-amber-500/[0.07]'
+                    : ins.level === 'good'
+                      ? 'border-emerald-500/25 bg-emerald-500/[0.06]'
+                      : 'border-[var(--cw-border)] bg-[var(--cw-card-soft)]'
+                }`}
+              >
+                {ins.level === 'warn' ? (
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                ) : ins.level === 'good' ? (
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                ) : (
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium text-[var(--cw-text)]">{ins.title}</div>
+                  <div className="mt-0.5 leading-snug text-[var(--cw-text-muted)]">
+                    {ins.detail}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Executable RSI (Recursive Self-Improvement) Proposals & Active Rules */}
+          {((retrospect.rsiProposals?.length ?? 0) > 0 ||
+            (retrospect.activeRsiRules?.length ?? 0) > 0) && (
+            <div className="space-y-2 rounded-xl border border-violet-500/25 bg-violet-500/[0.05] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-violet-300">
+                  <Dna className="h-3.5 w-3.5" />
+                  平台调度自进化（RSI 闭环）
+                </span>
+                <span className="text-[10px] text-[var(--cw-text-faint)]">
+                  基于真实遥测归因 · 一键落地至路由 / 记忆卡 / PMO 策略
+                </span>
+              </div>
+
+              {(retrospect.rsiProposals?.length ?? 0) > 0 && (
+                <div className="space-y-1.5">
+                  {retrospect.rsiProposals!.map((prop) => {
+                    const kindBadge =
+                      prop.kind === 'engine_routing'
+                        ? { label: '路由自愈', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/25' }
+                        : prop.kind === 'domain_memory'
+                          ? { label: '记忆沉淀', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/25' }
+                          : { label: '调度规则', cls: 'bg-violet-500/15 text-violet-300 border-violet-500/25' };
+                    const isApplying = applyingRsiId === prop.id;
+                    return (
+                      <div
+                        key={prop.id}
+                        className="flex flex-wrap items-start justify-between gap-2.5 rounded-lg border border-[var(--cw-border)]/70 bg-[var(--cw-card-soft)]/90 px-2.5 py-2"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded-full border px-1.5 py-0.2 text-[9.5px] font-medium ${kindBadge.cls}`}
+                            >
+                              {kindBadge.label}
+                            </span>
+                            <span className="text-[11px] font-medium text-[var(--cw-text)]">
+                              {prop.title}
+                            </span>
+                            <span className="rounded bg-emerald-500/10 px-1.5 py-0.2 text-[9.5px] text-emerald-300">
+                              {prop.impactLabel}
+                            </span>
+                          </div>
+                          <div className="text-[10.5px] leading-snug text-[var(--cw-text-muted)]">
+                            {prop.summary}
+                          </div>
+                          <div className="text-[9.5px] text-[var(--cw-text-faint)]">
+                            依据：{prop.evidence}
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 self-center">
+                          {prop.alreadyApplied ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[10px] font-medium text-emerald-300">
+                              <Check className="h-3 w-3" />
+                              已生效
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isApplying || !effectiveProjectId}
+                              onClick={() => void handleApplyProposal(prop)}
+                              className="inline-flex items-center gap-1 rounded-full border border-violet-400/40 bg-violet-500/20 px-2.5 py-1 text-[10.5px] font-medium text-violet-100 transition hover:bg-violet-500/30 disabled:cursor-wait disabled:opacity-60"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              {isApplying ? '应用中…' : '一键应用进化'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {(retrospect.activeRsiRules?.length ?? 0) > 0 && (
+                <div className="space-y-1 border-t border-[var(--cw-border)]/60 pt-2">
+                  <div className="text-[10px] font-medium text-[var(--cw-text-faint)]">
+                    本项目已沉淀的 PMO 进化规则（{retrospect.activeRsiRules!.filter((r) => r.enabled).length}/
+                    {retrospect.activeRsiRules!.length} 生效中）
+                  </div>
+                  {retrospect.activeRsiRules!.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-[var(--cw-surface)]/70 px-2 py-1 text-[10.5px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span
+                          className={
+                            rule.enabled
+                              ? 'font-medium text-[var(--cw-text)]'
+                              : 'text-[var(--cw-text-faint)] line-through'
+                          }
+                        >
+                          {rule.title}
+                        </span>
+                        <span className="ml-1.5 text-[10px] text-[var(--cw-text-faint)]">
+                          {rule.instruction}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={togglingRuleId === rule.id}
+                          onClick={() => void handleToggleRule(rule.id, !rule.enabled)}
+                          className={`rounded-full px-2 py-0.5 text-[9.5px] font-medium transition ${
+                            rule.enabled
+                              ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                              : 'bg-[var(--cw-surface-hover)] text-[var(--cw-text-faint)] hover:text-[var(--cw-text)]'
+                          }`}
+                        >
+                          {rule.enabled ? '生效中' : '已暂停'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={togglingRuleId === rule.id}
+                          onClick={() => void handleDeleteRule(rule.id)}
+                          title="移除此规则"
+                          className="rounded p-1 text-[var(--cw-text-faint)] transition hover:bg-rose-500/15 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bottom Interactive Comms Inspector / Live Feed */}
       {(inspectedEvents.length > 0 || activeNode) && (

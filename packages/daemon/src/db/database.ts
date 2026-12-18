@@ -58,6 +58,7 @@ export function createDatabase(dbPath: string): DbHandle {
 
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);
+  ensureColumn(db, 'engines', 'quota_streak', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'roles', 'skill_names', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'goals', 'stage_assignments', "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, 'goals', 'track', "TEXT NOT NULL DEFAULT 'main'");

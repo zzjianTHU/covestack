@@ -190,8 +190,21 @@ export function deleteProjectDomainMemory(
 }
 
 /**
+ * Blind-review / independent-audit roles must stay insulated from developer-authored
+ * domain memory cards (architecture notes, pitfalls) so their judgment stays unbiased
+ * even if invoked directly without explicit `contextMode: "isolated"`.
+ */
+export function isBlindReviewRole(roleSlug: string | null | undefined): boolean {
+  const slug = (roleSlug || '').trim().toLowerCase();
+  if (!slug) return false;
+  return /^(?:reviewer|idea-king|fact-checker|checker|auditor)$|(?:^|[-_])(?:review|audit|blind|idea[-_]?king|fact[-_]?check)(?:$|[-_])/.test(
+    slug
+  );
+}
+
+/**
  * Map a specialist role slug to its primary project memory domain.
- * Returns `null` for coordinators (PMO) so we don't bloat PMO turns with domain dumps.
+ * Returns `null` for coordinators (PMO) and blind-review roles (`reviewer`, `idea-king`, `fact-checker`).
  */
 export function resolveMemoryDomainForRole(
   roleSlug: string | null | undefined,
@@ -200,9 +213,10 @@ export function resolveMemoryDomainForRole(
   if (isCoordinator) return null;
   const slug = (roleSlug || '').trim().toLowerCase();
   if (!slug || slug === 'pmo' || slug === 'coordinator') return null;
+  if (isBlindReviewRole(slug)) return null;
   if (/(?:front|ui|ux|design|web|css|react|vue)/.test(slug)) return 'frontend';
   if (/(?:back|server|api|db|data|daemon|node|rust|go|python)/.test(slug)) return 'backend';
-  if (/(?:test|qa|check|review|audit|verify)/.test(slug)) return 'qa';
+  if (/(?:test|qa|verify)/.test(slug)) return 'qa';
   if (/(?:ops|devops|infra|deploy|ci|cd|sre|cloud)/.test(slug)) return 'infra';
   return 'general';
 }

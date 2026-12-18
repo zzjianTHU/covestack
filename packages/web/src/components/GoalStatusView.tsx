@@ -78,6 +78,7 @@ export const GoalStatusView: React.FC<{ goalId: string }> = ({ goalId }) => {
   > | null>(null);
   const [commsGraph, setCommsGraph] = useState<GoalCommsGraph | null>(null);
   const [commsLoading, setCommsLoading] = useState(false);
+  const [commsNonce, setCommsNonce] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [capsuleOpen, setCapsuleOpen] = useState(false);
 
@@ -102,7 +103,7 @@ export const GoalStatusView: React.FC<{ goalId: string }> = ({ goalId }) => {
     ? (reportsBySession[primaryPmo.id] || []).filter((r) => r.goalId === goalId).slice(0, 8)
     : [];
   const liveActivity = goalActivityByGoalId[goalId];
-  const commsRefreshKey = `${goalId}:${goalSubs.length}:${workingSubs.length}:${goalReports.length}:${
+  const commsRefreshKey = `${goalId}:${commsNonce}:${goalSubs.length}:${workingSubs.length}:${goalReports.length}:${
     goalSubs.map((s) => `${s.id}@${s.updatedAt}`).join(',')
   }`;
 
@@ -491,8 +492,10 @@ export const GoalStatusView: React.FC<{ goalId: string }> = ({ goalId }) => {
         {/* Interactive Specialist & PMO Collaboration Map */}
         <GoalCollabGraph
           graph={liveCommsGraph}
+          projectId={goal.projectId}
           loading={commsLoading}
           onSelectSession={(sid) => void selectSession(sid)}
+          onRefreshGraph={() => setCommsNonce((n) => n + 1)}
         />
 
         {/* Active & Latest Genies */}

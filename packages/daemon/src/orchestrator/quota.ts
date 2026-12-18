@@ -6,12 +6,19 @@ import type {
   ServerWsEvent,
 } from '@coveworker/shared';
 import { sanitizeEnginesForClient } from '../adapters/api-to-cli.js';
+import { detectRateLimitMessage } from '../adapters/base.js';
 import { getEngineById, listEngines } from '../adapters/registry.js';
 import type { DbHandle } from '../db/database.js';
 
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_WARN_PERCENT = 80;
+const HARD_QUOTA_BACKOFF_MS = [
+  1 * 60 * 60 * 1000,
+  4 * 60 * 60 * 1000,
+  12 * 60 * 60 * 1000,
+  24 * 60 * 60 * 1000,
+] as const;
 
 export interface EngineResolution {
   engine: EngineConfig;
@@ -58,24 +65,67 @@ export class QuotaTracker {
     this.broadcast?.({ type: 'quota:updated', payload: { quotas: this.getQuotaSummaries() } });
   }
 
-  markRateLimited(engineId: string, cooldownMs: number, message: string): void {
-    const until = Date.now() + Math.max(10_000, cooldownMs);
-    this.db
-      .prepare(
-        `UPDATE engines
-         SET health_status = 'rate_limited',
-             health_message = ?,
-             cooldown_until = ?,
-             last_checked_at = ?
-         WHERE id = ?`
-      )
-      .run(`触发限流冷却中：${message.slice(0, 120)}`, until, Date.now(), engineId);
+  markRateLimited(
+    engineId: string,
+    cooldownMs: number,
+    message: string,
+    options?: { hardQuota?: boolean }
+  ): number {
+    const isHardQuota = options?.hardQuota ?? detectRateLimitMessage(message).hardQuota;
+    let appliedCooldownMs = Math.max(10_000, cooldownMs);
+    let healthMessage = `触发限流冷却中：${message.slice(0, 120)}`;
+    let nextStreak: number | null = null;
+
+    if (isHardQuota) {
+      const row = this.db
+        .prepare('SELECT quota_streak FROM engines WHERE id = ?')
+        .get(engineId) as { quota_streak?: number } | undefined;
+      const prevStreak = Math.max(0, Number(row?.quota_streak ?? 0));
+      nextStreak = prevStreak + 1;
+      const idx = Math.min(nextStreak - 1, HARD_QUOTA_BACKOFF_MS.length - 1);
+      appliedCooldownMs = Math.max(appliedCooldownMs, HARD_QUOTA_BACKOFF_MS[idx]!);
+      const hours = Math.max(1, Math.round(appliedCooldownMs / (60 * 60 * 1000)));
+      healthMessage = `额度耗尽冷却中（连续第 ${nextStreak} 次，退避 ${hours}h）：${message.slice(0, 100)}`;
+    }
+
+    const until = Date.now() + appliedCooldownMs;
+    if (nextStreak !== null) {
+      this.db
+        .prepare(
+          `UPDATE engines
+           SET health_status = 'rate_limited',
+               health_message = ?,
+               cooldown_until = ?,
+               quota_streak = ?,
+               last_checked_at = ?
+           WHERE id = ?`
+        )
+        .run(healthMessage, until, nextStreak, Date.now(), engineId);
+    } else {
+      this.db
+        .prepare(
+          `UPDATE engines
+           SET health_status = 'rate_limited',
+               health_message = ?,
+               cooldown_until = ?,
+               last_checked_at = ?
+           WHERE id = ?`
+        )
+        .run(healthMessage, until, Date.now(), engineId);
+    }
 
     this.broadcast?.({
       type: 'engine:health',
       payload: { engines: sanitizeEnginesForClient(listEngines(this.db)) },
     });
     this.broadcast?.({ type: 'quota:updated', payload: { quotas: this.getQuotaSummaries() } });
+    return appliedCooldownMs;
+  }
+
+  clearQuotaStreak(engineId: string): void {
+    this.db
+      .prepare('UPDATE engines SET quota_streak = 0 WHERE id = ? AND quota_streak > 0')
+      .run(engineId);
   }
 
   getQuotaSummaries(): QuotaWindowSummary[] {

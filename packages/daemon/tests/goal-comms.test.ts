@@ -93,9 +93,17 @@ describe('buildGoalCommsGraph', () => {
       ).run(JSON.stringify({ kind: 'subagent_reply' }), now - 1000);
 
       db.prepare(
-        `INSERT INTO session_reports (id, project_id, target_session_id, source_session_id, goal_id, role_id, role_name, kind, title, summary, status, created_at)
-         VALUES ('rep-1', 'proj-1', 'sess-pmo', 'sess-backend', 'goal-1d', 'role-backend', '后端大师', 'completion', '已完成', '3 个阻断项全部修好并全绿通过', 'read', ?)`
+        `INSERT INTO session_reports (id, project_id, target_session_id, source_session_id, goal_id, role_id, role_name, kind, title, summary, detail, status, created_at)
+         VALUES ('rep-1', 'proj-1', 'sess-pmo', 'sess-backend', 'goal-1d', 'role-backend', '后端大师', 'completion', '已完成', '后端大师 (sess-backend) 已完成异步任务：', '3 个阻断项全部修好并全绿通过', 'read', ?)`
       ).run(now - 500);
+
+      // Add overlapping task_runs to verify real parallelism & token retrospect
+      db.prepare(
+        `INSERT INTO task_runs (id, session_id, project_id, goal_id, role_id, worker_node_id, engine_id, status, started_at, last_heartbeat_at, finished_at, token_input, token_output)
+         VALUES
+           ('run-1', 'sess-backend', 'proj-1', 'goal-1d', 'role-backend', 'local', 'mock', 'completed', ?, ?, ?, 30000, 5000),
+           ('run-2', 'sess-reviewer', 'proj-1', 'goal-1d', 'role-reviewer', 'local', 'mock', 'completed', ?, ?, ?, 15000, 3000)`
+      ).run(now - 120_000, now - 60_000, now - 60_000, now - 90_000, now - 30_000, now - 30_000);
 
       const graph = buildGoalCommsGraph(db, 'goal-1d');
       expect(graph).not.toBeNull();
@@ -130,13 +138,21 @@ describe('buildGoalCommsGraph', () => {
         toSessionId: 'sess-backend',
         kind: 'reply',
       });
-      // Deduplicated formal completion report back to primary PMO
+      // Deduplicated formal completion report pulls substantive detail when summary is boilerplate ending with '：'
       expect(graph!.events[4]).toMatchObject({
         fromSessionId: 'sess-backend',
         toSessionId: 'sess-pmo',
         kind: 'completion',
         summary: '3 个阻断项全部修好并全绿通过',
       });
+
+      // Verify efficiency retrospect metrics
+      expect(graph!.retrospect).toBeDefined();
+      expect(graph!.retrospect!.totalRuns).toBe(2);
+      expect(graph!.retrospect!.totalTokens).toBe(53_000);
+      expect(graph!.retrospect!.parallelismRatio).toBeCloseTo(1.33, 1);
+      expect(graph!.retrospect!.busiestChannel?.count).toBe(3);
+      expect(graph!.retrospect!.insights.length).toBeGreaterThan(0);
     } finally {
       db.close();
     }

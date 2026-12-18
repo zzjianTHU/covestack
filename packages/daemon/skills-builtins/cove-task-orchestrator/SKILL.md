@@ -51,7 +51,7 @@ description: 全局任务编排与看板治理总纲：适用于研发交付、�
      - `P4~P5`（`far`）：探索性原型或远期规划。
    - 在 `assessment` 中落盘：`complexity`（`S|M|L`）、`priorityReason`（一句话定级依据）、`collabMode`、`estimatedEffort`（相对工时量级，不虚构日历日期）与 `risks`。
 2. **交付物（`deliverables`）、验收标准（`acceptanceCriteria`）与检查点（`checkpoints`）**：
-   - `deliverables` 写具体可核查产物；`acceptanceCriteria` 按第 2 节原型写机械命令或可核查质量判据，**严禁只写「功能正常、质量良好」**。
+   - `deliverables` 写具体可核查产物；`acceptanceCriteria` 按第 2 节原型写机械命令或可核查质量判据，**严禁只写「功能正常、质量良好」**；首次派单给研发或红队审查时，同步把改动边界、可执行验收口径与硬约束带进派单指令，确保开发与审查共用同一把尺子（Spike 探索除外）。
    - `checkpoints` 为每个关键节点设置 `id`、`label`、`stage`、`status`（`pending | passed | blocked`）、`gateType`（`auto | human_decision`）与 `note`。
 3. **三条平台防呆红线**：
    - **`roleId` vs `roleSlug` 对照**：`goal_upsert` 的 `assignedRoleId` 与 `stageAssignments` 填 **`roleId`**，`subagent_spawn` 填 **`roleSlug`**（服务端虽已对常见 slug 做容错归一，但仍应优先写规范 ID）：
@@ -67,7 +67,7 @@ description: 全局任务编排与看板治理总纲：适用于研发交付、�
    - 大任务拆分出的子任务用 `goal_upsert(parentGoalId=...)` 挂在父主线名下。
    - 强前置阻塞用 `goal_dependency(action="add", fromGoalId=A, toGoalId=B, kind="blocks")`；仅参考上下文可并行用 `kind="relates"`；禁止制造环路，优先调度最长关键路径上的任务。
 2. **协同模式（`assessment.collabMode`）与调度**：
-   - `single`（单专才直推）｜`relay`（阶段接力）｜`parallel_worktree`（互不耦合模块多路并发）｜`blind_review`（`contextMode: "isolated"` 独立盲审）。
+   - `single`（单专才直推）｜`relay`（阶段接力）｜`parallel_worktree`（互不耦合模块多路并发）｜`blind_review`（`contextMode: "isolated"` 独立盲审；初审必新开盲审，同分支小幅定向返工复核优先 `subagent_send` 复用原审查官并重核最新 diff，大改/高危仍新开，二轮全过即放行勿机械加开第 3 轮终审）。
    - 归属已有主线时，PMO 优先调 `lead_dispatch` 交由该主线 Task Lead 统筹；已有 `childSessionId` 的追问优先 `subagent_send` 续聊；控制递归深度 `spawnDepth <= 3`。
 3. **异步扇出、多 Worktree 合流与交付流水线**：
    - 需要**真正并行**推进多个互不耦合子任务时，调用 `subagent_spawn` / `lead_dispatch` 显式传 `wait: false` 扇出（默认 `wait: true` 会串行阻塞），随后汇总核对结果。

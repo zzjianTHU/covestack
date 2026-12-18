@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +13,10 @@ import {
   type AdapterRunOptions,
   type CliAdapter,
 } from './base.js';
+import {
+  buildDshModelOverridePatchYaml,
+  resolveDshHeadlessProviderForModel,
+} from './dsh-config.js';
 
 const CATPAW_MODEL_TYPE_MAP: Record<string, string> = {
   auto: '0',
@@ -141,6 +146,7 @@ export class GenericCliAdapter implements CliAdapter {
     const resolvedModel = options.model || options.engine.defaultModel || 'default';
     const resolvedEffort = options.effort || options.engine.defaultEffort || 'medium';
     const args: string[] = [];
+    let dshModelPatchPath: string | null = null;
 
     if (isCatPaw) {
       args.push('create', fullPrompt, '--directory', options.cwd);
@@ -167,9 +173,23 @@ export class GenericCliAdapter implements CliAdapter {
         additionalDirs: options.additionalDirs,
         extraEnv: options.engine.envVars,
       });
+      const dshProvider = resolveDshHeadlessProviderForModel(resolvedModel, options.engine.envVars);
+      if (dshProvider) {
+        try {
+          dshModelPatchPath = path.join(os.tmpdir(), `cove-dsh-model-${randomUUID().slice(0, 8)}.yml`);
+          fs.writeFileSync(
+            dshModelPatchPath,
+            buildDshModelOverridePatchYaml(dshProvider, resolvedModel),
+            'utf8'
+          );
+        } catch {
+          dshModelPatchPath = null;
+        }
+      }
       args.push(
         '--profile',
         'headless',
+        ...(dshModelPatchPath ? ['--patch', dshModelPatchPath] : []),
         '--json',
         '--permission-mode',
         permMode,
@@ -240,7 +260,9 @@ export class GenericCliAdapter implements CliAdapter {
     const stderrLines: string[] = [];
     const structuredErrors: string[] = [];
 
-    const code = await spawnLineBuffered({
+    let code: number;
+    try {
+      code = await spawnLineBuffered({
       binary: bin,
       args,
       cwd: options.cwd,
@@ -382,7 +404,12 @@ export class GenericCliAdapter implements CliAdapter {
           options.onEvent({ type: 'rate_limit', message: line, cooldownMs: rl.cooldownMs });
         }
       },
-    });
+      });
+    } finally {
+      if (dshModelPatchPath) {
+        fs.rmSync(dshModelPatchPath, { force: true });
+      }
+    }
 
     if ((code !== 0 || structuredErrors.length > 0) && !accumulated) {
       throw new Error(structuredErrors[0] || stderrLines.join('\n') || `CLI exited with code ${code}`);

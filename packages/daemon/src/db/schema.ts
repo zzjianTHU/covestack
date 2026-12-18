@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS engines (
   window_3h_limit_tokens INTEGER NOT NULL DEFAULT 500000,
   window_7d_limit_tokens INTEGER NOT NULL DEFAULT 5000000,
   cooldown_until INTEGER,
+  quota_streak INTEGER NOT NULL DEFAULT 0,
   last_checked_at INTEGER
 );
 
@@ -422,7 +423,25 @@ CREATE TABLE IF NOT EXISTS peer_workers (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS project_rsi_rules (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  rule_key TEXT NOT NULL,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  instruction TEXT NOT NULL,
+  evidence TEXT NOT NULL DEFAULT '',
+  source_goal_id TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  applied_count INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(project_id, rule_key),
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_project ON goals(project_id);
+CREATE INDEX IF NOT EXISTS idx_rsi_rules_project ON project_rsi_rules(project_id, enabled, updated_at);
 CREATE INDEX IF NOT EXISTS idx_goal_deps_project ON goal_dependencies(project_id);
 CREATE INDEX IF NOT EXISTS idx_ideas_project ON ideas(project_id);
 CREATE INDEX IF NOT EXISTS idx_decisions_project ON decisions(project_id);

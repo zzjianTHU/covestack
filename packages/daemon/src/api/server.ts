@@ -120,6 +120,12 @@ import {
   listProjectDomainMemories,
   upsertProjectDomainMemory,
 } from '../orchestrator/domainMemory.js';
+import {
+  applyRsiProposal,
+  deleteProjectRsiRule,
+  listProjectRsiRules,
+  setProjectRsiRuleEnabled,
+} from '../orchestrator/rsi.js';
 import { buildGoalCommsGraph } from '../orchestrator/goalComms.js';
 import {
   createGoalDependency,
@@ -1226,6 +1232,45 @@ export function createDaemonRuntime(options: {
     res.json({ ok: true, deleted, domain: parsedDomain.data });
   });
 
+  app.get('/api/projects/:id/rsi-rules', (req, res) => {
+    const projectId = String(req.params.id);
+    const exists = db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
+    if (!exists) return res.status(404).json({ error: 'Project not found' });
+    res.json({ projectId, rules: listProjectRsiRules(db, projectId) });
+  });
+
+  app.post('/api/projects/:id/rsi/apply', (req, res) => {
+    const projectId = String(req.params.id);
+    const exists = db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
+    if (!exists) return res.status(404).json({ error: 'Project not found' });
+    const body = req.body as { proposal?: unknown; sourceGoalId?: string | null } | null;
+    const proposal = body?.proposal as import('@coveworker/shared').RsiProposal | undefined;
+    if (!proposal || typeof proposal !== 'object' || !proposal.kind || !proposal.payload) {
+      return res.status(400).json({ error: 'Invalid RSI proposal payload' });
+    }
+    const result = applyRsiProposal(db, projectId, proposal, body?.sourceGoalId ?? null);
+    broadcast({ type: 'board:updated', payload: { projectId } });
+    res.json(result);
+  });
+
+  app.patch('/api/projects/:id/rsi-rules/:ruleId', (req, res) => {
+    const projectId = String(req.params.id);
+    const ruleId = String(req.params.ruleId);
+    const enabled = Boolean((req.body as { enabled?: boolean } | null)?.enabled);
+    const updated = setProjectRsiRuleEnabled(db, projectId, ruleId, enabled);
+    if (!updated) return res.status(404).json({ error: 'RSI rule not found' });
+    broadcast({ type: 'board:updated', payload: { projectId } });
+    res.json({ rule: updated, rules: listProjectRsiRules(db, projectId) });
+  });
+
+  app.delete('/api/projects/:id/rsi-rules/:ruleId', (req, res) => {
+    const projectId = String(req.params.id);
+    const ruleId = String(req.params.ruleId);
+    const deleted = deleteProjectRsiRule(db, projectId, ruleId);
+    broadcast({ type: 'board:updated', payload: { projectId } });
+    res.json({ ok: true, deleted, rules: listProjectRsiRules(db, projectId) });
+  });
+
   app.get('/api/goals/:id/comms', (req, res) => {
     const graph = buildGoalCommsGraph(db, req.params.id);
     if (!graph) return res.status(404).json({ error: 'Goal not found' });
@@ -2176,7 +2221,7 @@ export function createDaemonRuntime(options: {
   });
 
   app.post('/api/engines/check', async (_req, res) => {
-    const engines = await checkAllEngines(db, broadcast);
+    const engines = await checkAllEngines(db, broadcast, { resetCooldown: true });
     res.json(sanitizeEnginesForClient(engines));
   });
 

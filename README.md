@@ -2,6 +2,8 @@
 
 轻量级本地 24/7 多 CLI Agent 协同调度平台（Daemon + SQLite + MCP + Cast 风格 Web UI + Tauri v2 原生桌面应用）。
 
+> 📖 **完整功能说明与上手指南**：查看 [docs/USER_GUIDE.md](./docs/USER_GUIDE.md)（含任务完整生命周期、派单协同方式、9 位 Genie 分工、斜杠命令、协同星图 / 智能复盘 / RSI 自进化及内置 MCP 工具全览，既方便直接阅读，也可直接喂给 AI 问答）。
+
 ## 核心特性
 
 - **多「项目组」隔离 + 全局共享资源池**：每个项目组拥有独立的 PMO 上下文、第一性原理、项目看板、灵感表、Git Worktree 沙箱与交付配置；9 位 Genie 工牌与 CLI 额度池全局共享。

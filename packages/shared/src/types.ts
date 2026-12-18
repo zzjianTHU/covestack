@@ -354,10 +354,107 @@ export interface GoalCommEvent {
   createdAt: number;
 }
 
+export interface GoalRoleEfficiencyStat {
+  roleId: string;
+  roleName: string;
+  avatarKey: string;
+  accentColor: string;
+  isPrimaryPmo: boolean;
+  sessionCount: number;
+  runCount: number;
+  failedRunCount: number;
+  messageCount: number;
+  blockerCount: number;
+  durationMs: number;
+  totalTokens: number;
+  tokenSharePct: number;
+}
+
+export interface GoalEfficiencyInsight {
+  level: 'good' | 'warn' | 'info';
+  category?: 'infra' | 'review' | 'comms' | 'parallel' | 'memory' | 'general';
+  title: string;
+  detail: string;
+}
+
+export type RsiProposalKind = 'engine_routing' | 'domain_memory' | 'scheduling_policy';
+
+export interface RsiProposal {
+  id: string;
+  kind: RsiProposalKind;
+  title: string;
+  summary: string;
+  evidence: string;
+  impactLabel: string;
+  alreadyApplied?: boolean;
+  payload: {
+    /** For engine_routing: failing engine IDs to demote to fallback tail on affected roles */
+    demoteEngineIds?: string[];
+    affectedRoleIds?: string[];
+    /** For domain_memory: distilled pitfalls/commands to seed into a domain memory card */
+    domain?: MemoryDomain;
+    pitfalls?: string[];
+    verifiedCommands?: string[];
+    /** For scheduling_policy: persistent PMO scheduling rule */
+    ruleKey?: string;
+    ruleTitle?: string;
+    instruction?: string;
+  };
+}
+
+export interface ProjectRsiRule {
+  id: string;
+  projectId: string;
+  ruleKey: string;
+  category: RsiProposalKind;
+  title: string;
+  instruction: string;
+  evidence: string;
+  sourceGoalId?: string | null;
+  enabled: boolean;
+  appliedCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GoalEfficiencyRetrospect {
+  rating: 'high' | 'good' | 'infra_degraded' | 'needs_tuning';
+  ratingLabel: string;
+  totalEvents: number;
+  spawnCount: number;
+  followupCount: number;
+  blockerOrErrorCount: number;
+  infraFailureCount: number;
+  collabBlockerCount: number;
+  reviewSessionCount?: number;
+  reviewCatchCount?: number;
+  totalRuns: number;
+  failedRuns: number;
+  totalTokens: number;
+  totalWorkMs: number;
+  wallSpanMs: number;
+  parallelismRatio: number;
+  reuseRatePct: number;
+  busiestChannel?: {
+    fromRoleName: string;
+    toRoleName: string;
+    count: number;
+    sharePct: number;
+    spawnCount?: number;
+    followupCount?: number;
+    reportCount?: number;
+  } | null;
+  roleStats: GoalRoleEfficiencyStat[];
+  insights: GoalEfficiencyInsight[];
+  rsiProposals?: RsiProposal[];
+  activeRsiRules?: ProjectRsiRule[];
+}
+
 export interface GoalCommsGraph {
   goalId: string;
   nodes: GoalCommNode[];
   events: GoalCommEvent[];
+  retrospect?: GoalEfficiencyRetrospect;
 }
 
 export type MemoryDomain = 'frontend' | 'backend' | 'qa' | 'infra' | 'general';

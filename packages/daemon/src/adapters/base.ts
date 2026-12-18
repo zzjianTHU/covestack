@@ -190,13 +190,23 @@ export function runQuickProbe(
   });
 }
 
-const RATE_LIMIT_RE = /(rate[_ ]?limit|usage limit|too many requests|\b429\b|quota exceeded|overloaded)/i;
+const HARD_QUOTA_RE =
+  /(quota exceeded|check your plan|billing details|insufficient[_ ]?quota|credit balance.*low|out of credits|exceeded your current quota)/i;
+const RATE_LIMIT_RE =
+  /(rate[_ ]?limit|usage limit|too many requests|\b429\b|quota exceeded|insufficient[_ ]?quota|overloaded)/i;
 
-export function detectRateLimitMessage(text: string): { matched: boolean; cooldownMs: number } {
-  if (!RATE_LIMIT_RE.test(text)) {
-    return { matched: false, cooldownMs: 0 };
+export function detectRateLimitMessage(text: string): {
+  matched: boolean;
+  cooldownMs: number;
+  hardQuota: boolean;
+} {
+  if (HARD_QUOTA_RE.test(text)) {
+    return { matched: true, cooldownMs: 60 * 60 * 1000, hardQuota: true };
   }
-  return { matched: true, cooldownMs: 5 * 60 * 1000 };
+  if (!RATE_LIMIT_RE.test(text)) {
+    return { matched: false, cooldownMs: 0, hardQuota: false };
+  }
+  return { matched: true, cooldownMs: 5 * 60 * 1000, hardQuota: false };
 }
 
 export interface SpawnStreamingOptions {

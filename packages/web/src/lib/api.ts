@@ -30,6 +30,7 @@ import type {
   ProjectDomainMemory,
   ProjectMemberInfo,
   ProjectMemberRole,
+  ProjectRsiRule,
   ProjectRuleFile,
   QuestionPromptCard,
   QueuedChatMessage,
@@ -41,6 +42,7 @@ import type {
   RemoteHostedJobInfo,
   RemoteTrustTier,
   Role,
+  RsiProposal,
   Session,
   SessionReport,
   SkillDescriptor,
@@ -298,6 +300,38 @@ export const api = {
   deleteDomainMemory: (projectId: string, domain: MemoryDomain) =>
     request<{ ok: boolean; deleted: boolean; domain: MemoryDomain }>(
       `/api/projects/${encodeURIComponent(projectId)}/domain-memories/${encodeURIComponent(domain)}`,
+      { method: 'DELETE' }
+    ),
+
+  getRsiRules: (projectId: string) =>
+    request<{ projectId: string; rules: ProjectRsiRule[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/rsi-rules`
+    ),
+  applyRsiProposal: (
+    projectId: string,
+    proposal: RsiProposal,
+    sourceGoalId?: string | null
+  ) =>
+    request<{
+      applied: boolean;
+      kind: RsiProposal['kind'];
+      message: string;
+      updatedRoleIds?: string[];
+      updatedDomain?: MemoryDomain;
+      rule?: ProjectRsiRule;
+      activeRules: ProjectRsiRule[];
+    }>(`/api/projects/${encodeURIComponent(projectId)}/rsi/apply`, {
+      method: 'POST',
+      body: JSON.stringify({ proposal, sourceGoalId }),
+    }),
+  toggleRsiRule: (projectId: string, ruleId: string, enabled: boolean) =>
+    request<{ rule: ProjectRsiRule; rules: ProjectRsiRule[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/rsi-rules/${encodeURIComponent(ruleId)}`,
+      { method: 'PATCH', body: JSON.stringify({ enabled }) }
+    ),
+  deleteRsiRule: (projectId: string, ruleId: string) =>
+    request<{ ok: boolean; deleted: boolean; rules: ProjectRsiRule[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/rsi-rules/${encodeURIComponent(ruleId)}`,
       { method: 'DELETE' }
     ),
 

@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpToLine,
   Check,
   ChevronDown,
   ChevronRight,
   Eye,
   Flame,
   Globe,
+  GripVertical,
   Orbit,
   Plus,
   RefreshCw,
@@ -38,6 +40,19 @@ function withCurrentOption(list: string[], current?: string): string[] {
     return [current, ...result];
   }
   return result.length > 0 ? result : current ? [current] : ['default'];
+}
+
+function engineHealthDotColor(status: EngineConfig['healthStatus']): string {
+  if (status === 'ok') return '#10b981';
+  if (status === 'rate_limited') return '#f59e0b';
+  return '#64748b';
+}
+
+function engineHealthLabel(status: EngineConfig['healthStatus']): string {
+  if (status === 'ok') return '就绪';
+  if (status === 'rate_limited') return '冷却中';
+  if (status === 'missing') return '未安装';
+  return '异常';
 }
 
 export const RoleBadgeWall: React.FC = () => {
@@ -540,6 +555,15 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
   const [injectionPreview, setInjectionPreview] = useState<CliInjectionPreview | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDeleteRole, setConfirmDeleteRole] = useState(false);
+  const [draggingFallbackIdx, setDraggingFallbackIdx] = useState<number | null>(null);
+  const fallbackRowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
 
   const toggleSkill = (skillName: string) => {
     setSkillNames((prev) =>
@@ -613,6 +637,88 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
       ...fallbackChain,
       { engineId: alt.id, model: alt.defaultModel, effort: alt.defaultEffort },
     ]);
+  };
+
+  const promoteFallbackToPrimary = (idx: number) => {
+    const target = fallbackChain[idx];
+    if (!target) return;
+    const targetEng = engines.find((e) => e.id === target.engineId);
+    const prevPrimary: FallbackTarget = {
+      engineId: primaryEngineId,
+      model: primaryModel,
+      effort: primaryEffort,
+    };
+    const remaining = fallbackChain.filter((_, i) => i !== idx);
+    setPrimaryEngineId(target.engineId);
+    setPrimaryModel(target.model || targetEng?.defaultModel || 'default');
+    setPrimaryEffort(target.effort || targetEng?.defaultEffort || 'medium');
+    setFallbackChain([prevPrimary, ...remaining]);
+  };
+
+  const startFallbackDrag = (startIdx: number, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || fallbackChain.length < 2) return;
+    e.preventDefault();
+    dragCleanupRef.current?.();
+
+    const itemCount = fallbackChain.length;
+    let currentIdx = startIdx;
+    setDraggingFallbackIdx(startIdx);
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = 'grabbing';
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (currentIdx > 0) {
+        const prevEl = fallbackRowRefs.current[currentIdx - 1];
+        if (prevEl) {
+          const rect = prevEl.getBoundingClientRect();
+          if (ev.clientY < rect.top + rect.height * 0.65) {
+            const swapFrom = currentIdx;
+            const swapTo = currentIdx - 1;
+            currentIdx = swapTo;
+            setDraggingFallbackIdx(swapTo);
+            setFallbackChain((prev) => {
+              if (swapFrom >= prev.length || swapTo < 0) return prev;
+              const next = [...prev];
+              [next[swapFrom], next[swapTo]] = [next[swapTo]!, next[swapFrom]!];
+              return next;
+            });
+            return;
+          }
+        }
+      }
+      if (currentIdx < itemCount - 1) {
+        const nextEl = fallbackRowRefs.current[currentIdx + 1];
+        if (nextEl) {
+          const rect = nextEl.getBoundingClientRect();
+          if (ev.clientY > rect.top + rect.height * 0.35) {
+            const swapFrom = currentIdx;
+            const swapTo = currentIdx + 1;
+            currentIdx = swapTo;
+            setDraggingFallbackIdx(swapTo);
+            setFallbackChain((prev) => {
+              if (swapTo >= prev.length) return prev;
+              const next = [...prev];
+              [next[swapFrom], next[swapTo]] = [next[swapTo]!, next[swapFrom]!];
+              return next;
+            });
+          }
+        }
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      document.body.style.cursor = prevCursor;
+      setDraggingFallbackIdx(null);
+      dragCleanupRef.current = null;
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -802,7 +908,8 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                         ? eng.envVars.COVE_REMOTE_TRUST_TIER === 'self_24x7'
                           ? '🏠 我的设备'
                           : '🤝 好友设备'
-                        : eng.healthStatus,
+                        : engineHealthLabel(eng.healthStatus),
+                      dotColor: engineHealthDotColor(eng.healthStatus),
                       icon: (
                         <EngineBrandIcon
                           vendor={resolveEngineVendor({
@@ -855,6 +962,11 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
               <span className="flex items-center gap-1.5 font-medium">
                 <Shield className="h-3.5 w-3.5 text-amber-400" />
                 额度不足 / 限流自动降级链
+                {fallbackChain.length > 1 && (
+                  <span className="text-[10px] font-normal text-[var(--cw-text-faint)]">
+                    （可拖拽调序）
+                  </span>
+                )}
               </span>
               <button
                 type="button"
@@ -869,12 +981,36 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                 暂无额外备选；触发限流时将兜底至可用引擎。
               </p>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 {fallbackChain.map((fb, idx) => {
                   const fbEng = engines.find((e) => e.id === fb.engineId);
+                  const isDragging = draggingFallbackIdx === idx;
                   return (
-                    <div key={idx} className="flex items-center gap-2">
-                      <span className="w-6 text-center text-[11px] text-[var(--cw-text-faint)]">
+                    <div
+                      key={idx}
+                      ref={(el) => {
+                        fallbackRowRefs.current[idx] = el;
+                      }}
+                      className={`flex items-center gap-1.5 rounded-lg px-1 py-0.5 transition ${
+                        isDragging
+                          ? 'bg-blue-500/12 ring-1 ring-blue-400/50 shadow-sm'
+                          : 'hover:bg-[var(--cw-surface-hover)]/40'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onPointerDown={(e) => startFallbackDrag(idx, e)}
+                        disabled={fallbackChain.length < 2}
+                        title={fallbackChain.length > 1 ? '按住上下拖拽调整优先级' : '仅一条备选'}
+                        className={`flex h-6 w-5 shrink-0 items-center justify-center rounded text-[var(--cw-text-faint)] transition ${
+                          fallbackChain.length > 1
+                            ? 'cursor-grab hover:bg-[var(--cw-surface-hover)] hover:text-[var(--cw-text)] active:cursor-grabbing'
+                            : 'cursor-default opacity-35'
+                        }`}
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="w-5 shrink-0 text-center text-[11px] font-medium text-[var(--cw-text-faint)]">
                         #{idx + 1}
                       </span>
                       <GlassSelect
@@ -898,8 +1034,10 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                             ? eng.envVars.COVE_REMOTE_TRUST_TIER === 'self_24x7'
                               ? '🏠 我的设备'
                               : '🤝 好友设备'
-                            : undefined,
-                          dotColor: eng.healthStatus === 'ok' ? '#10b981' : '#64748b',
+                            : eng.healthStatus === 'rate_limited'
+                              ? '冷却中'
+                              : undefined,
+                          dotColor: engineHealthDotColor(eng.healthStatus),
                         }))}
                       />
                       <GlassSelect
@@ -937,9 +1075,18 @@ const RoleEditorModal: React.FC<RoleEditorModalProps> = ({
                       />
                       <button
                         type="button"
+                        onClick={() => promoteFallbackToPrimary(idx)}
+                        title="升为首选引擎（原首选移至 #1）"
+                        className="rounded p-1 text-[var(--cw-text-faint)] transition hover:bg-blue-500/15 hover:text-blue-400"
+                      >
+                        <ArrowUpToLine className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() =>
                           setFallbackChain(fallbackChain.filter((_, i) => i !== idx))
                         }
+                        title="移除此备选渠道"
                         className="rounded p-1 text-rose-400 hover:bg-rose-500/10"
                       >
                         <X className="h-3.5 w-3.5" />

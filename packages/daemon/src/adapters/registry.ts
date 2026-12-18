@@ -7,9 +7,12 @@ import { probeApiProfileModels, sanitizeEnginesForClient } from './api-to-cli.js
 import { runQuickProbe, type CliAdapter } from './base.js';
 import { ClaudeAdapter } from './claude.js';
 import { CodexAdapter } from './codex.js';
+import { parseDshModelProviderMap, parseDshPatchModels } from './dsh-config.js';
 import { GeminiAdapter } from './gemini.js';
 import { GenericCliAdapter } from './generic.js';
 import { MockAdapter } from './mock.js';
+
+export { parseDshModelProviderMap, parseDshPatchModels };
 
 const CANONICAL_EFFORT_ORDER = [
   'none',
@@ -119,55 +122,6 @@ export function parseAgyModelsOutput(stdout: string): string[] {
   return models;
 }
 
-/**
- * Parse DSH `cordis.patch.yml` file contents: default `model:` entries come first,
- * followed by declared `models:` items, deduplicated.
- */
-export function parseDshPatchModels(contents: string[]): string[] {
-  const defaults: string[] = [];
-  const listed: string[] = [];
-
-  for (const text of contents) {
-    let inModelsBlock = false;
-    let modelsIndent = 0;
-    for (const line of text.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const indent = line.length - line.trimStart().length;
-
-      if (trimmed === 'models:') {
-        inModelsBlock = true;
-        modelsIndent = indent;
-        continue;
-      }
-      if (inModelsBlock) {
-        if (indent <= modelsIndent) {
-          inModelsBlock = false;
-        } else {
-          const idMatch = trimmed.match(/^-\s*id:\s*["']?([^"'\s#]+)["']?/);
-          if (idMatch?.[1]) {
-            listed.push(idMatch[1].trim());
-          }
-        }
-      }
-      const defaultModelMatch = trimmed.match(/^model:\s*["']?([^"'\s#]+)["']?$/);
-      if (defaultModelMatch?.[1]) {
-        defaults.push(defaultModelMatch[1].trim());
-      }
-    }
-  }
-
-  const ordered: string[] = [];
-  const seen = new Set<string>();
-  for (const id of [...defaults, ...listed]) {
-    if (id && !seen.has(id)) {
-      seen.add(id);
-      ordered.push(id);
-    }
-  }
-  return ordered;
-}
-
 function isApiProfileEngine(engine: EngineConfig): boolean {
   const env = engine.envVars;
   if (!env) return false;
@@ -186,6 +140,8 @@ export interface DiscoverModelsOptions {
   forceLiveProbe?: boolean;
   /** Whether the resolved binary passed health check (skip CLI subcommand probes when missing/broken). */
   binaryHealthy?: boolean;
+  /** Clear active rate-limit cooldown and consecutive quota streak when an explicit user probe succeeds. */
+  resetCooldown?: boolean;
 }
 
 export async function discoverEngineCapabilities(
@@ -290,12 +246,12 @@ export async function discoverEngineCapabilities(
     return fallback;
   }
 
-  // 4. DSH CLI: parse local profile patch layers (default model first)
+  // 4. DSH CLI: parse local headless profile patch layer first (default model first)
   if (engine.id === 'dsh') {
-    const patchPaths = [
-      path.join(home, '.dsh', 'profiles', 'headless', 'cordis.patch.yml'),
-      path.join(home, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'),
-    ];
+    const dshHome = engine.envVars?.DSH_HOME || path.join(home, '.dsh');
+    const headlessPath = path.join(dshHome, 'profiles', 'headless', 'cordis.patch.yml');
+    const desktopPath = path.join(dshHome, 'profiles', 'desktop', 'cordis.patch.yml');
+    const patchPaths = fs.existsSync(headlessPath) ? [headlessPath] : [desktopPath];
     const contents: string[] = [];
     for (const ymlPath of patchPaths) {
       try {
@@ -353,6 +309,7 @@ interface EngineProbeUpdate {
   checkedAt: number;
   addedModels: string[];
   removedModels: string[];
+  clearCooldown: boolean;
 }
 
 async function probeEngine(
@@ -365,8 +322,12 @@ async function probeEngine(
   const now = Date.now();
   const adapter = getCliAdapter(engine.type);
   const res = await adapter.checkHealth(engine);
-  const stillLimited = engine.cooldownUntil && engine.cooldownUntil > now && res.status === 'ok';
+  const stillLimited =
+    !options.resetCooldown &&
+    Boolean(engine.cooldownUntil && engine.cooldownUntil > now) &&
+    res.status === 'ok';
   const nextStatus = stillLimited ? 'rate_limited' : res.status;
+  const clearCooldown = Boolean(options.resetCooldown && res.status === 'ok');
   const effectiveBin = res.binaryPath || engine.binaryPath;
 
   const caps = await discoverEngineCapabilities(engine, effectiveBin, {
@@ -391,6 +352,7 @@ async function probeEngine(
     checkedAt: now,
     addedModels,
     removedModels,
+    clearCooldown,
   };
 }
 
@@ -401,9 +363,17 @@ function persistEngineProbeUpdates(db: DbHandle, updates: EngineProbeUpdate[]): 
         health_status = ?, health_message = ?, fix_hint = ?, version = ?, last_checked_at = ?
     WHERE id = ?
   `);
+  const updateAndResetCooldownStmt = db.prepare(`
+    UPDATE engines
+    SET binary_path = ?, available_models = ?, available_efforts = ?,
+        health_status = ?, health_message = ?, fix_hint = ?, version = ?, last_checked_at = ?,
+        cooldown_until = NULL, quota_streak = 0
+    WHERE id = ?
+  `);
 
   for (const u of updates) {
-    updateStmt.run(
+    const stmt = u.clearCooldown ? updateAndResetCooldownStmt : updateStmt;
+    stmt.run(
       u.binaryPath,
       JSON.stringify(u.availableModels),
       JSON.stringify(u.availableEfforts),
@@ -431,7 +401,11 @@ export async function refreshEngineModels(
   const existing = getEngineById(db, engineId);
   if (!existing) return null;
 
-  const update = await probeEngine(existing, { forceLiveProbe: true, ...options });
+  const update = await probeEngine(existing, {
+    forceLiveProbe: true,
+    resetCooldown: true,
+    ...options,
+  });
   if (update) {
     persistEngineProbeUpdates(db, [update]);
   }

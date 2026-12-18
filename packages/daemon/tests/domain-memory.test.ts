@@ -6,6 +6,7 @@ import { createDatabase } from '../src/db/database.js';
 import {
   buildDomainMemoryPromptBlock,
   deleteProjectDomainMemory,
+  isBlindReviewRole,
   listProjectDomainMemories,
   resolveMemoryDomainForRole,
   upsertProjectDomainMemory,
@@ -26,15 +27,24 @@ afterAll(() => {
 });
 
 describe('Project Domain Memory Cards', () => {
-  it('maps specialist roles to their domain and keeps coordinators lightweight', () => {
+  it('maps specialist roles to their domain and exempts coordinators and blind-review roles', () => {
     expect(resolveMemoryDomainForRole('frontend', false)).toBe('frontend');
     expect(resolveMemoryDomainForRole('backend', false)).toBe('backend');
     expect(resolveMemoryDomainForRole('tester', false)).toBe('qa');
-    expect(resolveMemoryDomainForRole('reviewer', false)).toBe('qa');
     expect(resolveMemoryDomainForRole('devops', false)).toBe('infra');
     expect(resolveMemoryDomainForRole('researcher', false)).toBe('general');
     expect(resolveMemoryDomainForRole('pmo', true)).toBeNull();
     expect(resolveMemoryDomainForRole('frontend', true)).toBeNull();
+
+    // Blind-review roles stay insulated from developer-authored domain cards
+    expect(isBlindReviewRole('reviewer')).toBe(true);
+    expect(isBlindReviewRole('idea-king')).toBe(true);
+    expect(isBlindReviewRole('fact-checker')).toBe(true);
+    expect(isBlindReviewRole('frontend')).toBe(false);
+    expect(isBlindReviewRole('tester')).toBe(false);
+    expect(resolveMemoryDomainForRole('reviewer', false)).toBeNull();
+    expect(resolveMemoryDomainForRole('idea-king', false)).toBeNull();
+    expect(resolveMemoryDomainForRole('fact-checker', false)).toBeNull();
   });
 
   it('enforces hard size caps and deduplication to prevent context bloat', () => {
@@ -125,9 +135,37 @@ describe('Project Domain Memory Cards', () => {
       expect(pmoPrompt).toContain('已沉淀：frontend');
       expect(pmoPrompt).not.toContain('src/alive.ts');
 
-      expect(listProjectDomainMemories(db, 'proj-1')).toHaveLength(1);
+      // Even when qa & general cards exist, blind-review roles receive zero domain memory
+      upsertProjectDomainMemory(db, 'proj-1', 'qa', {
+        architecture: 'QA setup',
+        pitfalls: ['subjective note'],
+      });
+      upsertProjectDomainMemory(db, 'proj-1', 'general', {
+        architecture: 'General overview',
+      });
+      for (const blindSlug of ['reviewer', 'idea-king', 'fact-checker']) {
+        expect(
+          buildDomainMemoryPromptBlock(db, {
+            projectId: 'proj-1',
+            roleSlug: blindSlug,
+            isCoordinator: false,
+            cwd: repoDir,
+          })
+        ).toBe('');
+      }
+      // Regular QA tester still receives qa card
+      expect(
+        buildDomainMemoryPromptBlock(db, {
+          projectId: 'proj-1',
+          roleSlug: 'tester',
+          isCoordinator: false,
+          cwd: repoDir,
+        })
+      ).toContain('QA setup');
+
+      expect(listProjectDomainMemories(db, 'proj-1')).toHaveLength(3);
       expect(deleteProjectDomainMemory(db, 'proj-1', 'frontend')).toBe(true);
-      expect(listProjectDomainMemories(db, 'proj-1')).toHaveLength(0);
+      expect(listProjectDomainMemories(db, 'proj-1')).toHaveLength(2);
     } finally {
       db.close();
     }
